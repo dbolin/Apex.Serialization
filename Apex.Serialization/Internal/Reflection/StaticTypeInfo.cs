@@ -160,8 +160,8 @@ namespace Apex.Serialization.Internal.Reflection
 
         /// <summary>
         /// Has to answer false whenever it can't tell: in graph mode the reader builds such an object through a
-        /// constructor only after reading everything the object holds, and a reference back to the object that isn't
-        /// built yet reads as null.
+        /// constructor only after reading the fields that constructor takes, and a reference back to the object that
+        /// isn't built yet reads as null.
         /// </summary>
         internal static bool CannotReferenceSelf(Type type, ImmutableSettings settings)
         {
@@ -185,7 +185,6 @@ namespace Apex.Serialization.Internal.Reflection
             if (currentType.IsArray)
             {
                 var elementType = currentType.GetElementType();
-                // should never happen, but return false since this is unknown behavior
                 return elementType != null && CannotHold(originalType, elementType, testedTypes, settings);
             }
 

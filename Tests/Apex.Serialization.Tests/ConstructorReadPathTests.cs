@@ -34,7 +34,11 @@ namespace Apex.Serialization.Tests
             public object? Back;
         }
 
-        public sealed class Node : NodeBase
+        public class NodeMiddle : NodeBase
+        {
+        }
+
+        public sealed class Node : NodeMiddle
         {
             public int Id;
         }
@@ -109,14 +113,19 @@ namespace Apex.Serialization.Tests
             }
         }
 
-        public sealed class HandleOwner
+        public struct HandleSlot
         {
             public Handle Handle;
+        }
+
+        public sealed class HandleOwner
+        {
+            public HandleSlot Slot;
             public int Number;
 
-            public HandleOwner(Handle handle, int number)
+            public HandleOwner(HandleSlot slot, int number)
             {
-                Handle = handle;
+                Slot = slot;
                 Number = number;
             }
         }
@@ -230,13 +239,13 @@ namespace Apex.Serialization.Tests
         [Fact]
         public void AHolderItsCustomSerializedValueRefersToReadsBackAsThatHolder()
         {
-            var owner = new HandleOwner(Handle.To(null), 6);
-            owner.Handle.Target = owner;
+            var owner = new HandleOwner(new HandleSlot { Handle = Handle.To(null) }, 6);
+            owner.Slot.Handle.Target = owner;
 
             RoundTrip(owner, (_, read) =>
             {
                 read.Number.Should().Be(6);
-                read.Handle.Target.Should().BeSameAs(read);
+                read.Slot.Handle.Target.Should().BeSameAs(read);
             }, InGraphMode);
         }
 

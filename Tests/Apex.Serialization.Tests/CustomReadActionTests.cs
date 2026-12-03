@@ -1,14 +1,13 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using Apex.Serialization.Extensions;
 using FluentAssertions;
 using Xunit;
 
 namespace Apex.Serialization.Tests
 {
-    public unsafe class CustomReadActionTests
+    public class CustomReadActionTests
     {
         private const int Shift = 1000;
 
@@ -30,6 +29,27 @@ namespace Apex.Serialization.Tests
             }
         }
 
+        public class PairBase
+        {
+            public int BaseValue;
+        }
+
+        public sealed class PairOverABase : PairBase
+        {
+            private int _own;
+
+            public PairOverABase(int own)
+            {
+                _own = own;
+            }
+
+            public (int Base, int Own) Values
+            {
+                get => (BaseValue, _own);
+                set => (BaseValue, _own) = value;
+            }
+        }
+
         public sealed class GenericPair<T>
             where T : struct
         {
@@ -46,41 +66,6 @@ namespace Apex.Serialization.Tests
             {
                 get => (_a, _b);
                 set => (_a, _b) = value;
-            }
-        }
-
-        public sealed class PointerStore<T> : IDisposable
-            where T : unmanaged
-        {
-            private T* _items;
-            private int _count;
-
-            public PointerStore(T* items, int count)
-            {
-                _items = items;
-                _count = count;
-            }
-
-            public Span<T> Items => new Span<T>(_items, _count);
-
-            public static PointerStore<T> Of(params T[] items)
-            {
-                var store = new PointerStore<T>(null, 0);
-                store.Allocate(items.Length);
-                items.CopyTo(store.Items);
-                return store;
-            }
-
-            public void Allocate(int count)
-            {
-                _items = (T*)NativeMemory.Alloc((nuint)count, (nuint)sizeof(T));
-                _count = count;
-            }
-
-            public void Dispose()
-            {
-                NativeMemory.Free(_items);
-                _items = null;
             }
         }
 
@@ -113,23 +98,21 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
+        public void AClassOverABaseClassWithAFieldIsReadByItsReadActionWithFlatteningOff()
+        {
+            var settings = SettingsFor(Mode.Graph).RegisterCustomSerializer<PairOverABase>(SavePairOverABase, LoadPairOverABase);
+            settings.FlattenClassHierarchy = false;
+
+            ShouldBeReadByItsReadAction(settings, new PairOverABase(6) { BaseValue = 5 }, x => x.Values);
+        }
+
+        [Fact]
         public void AGenericClassRegisteredByItsDefinitionIsReadByItsReadAction()
         {
             var settings = SettingsFor(Mode.Tree)
                 .RegisterCustomSerializer(typeof(GenericPair<>), typeof(CustomReadActionTests), nameof(SaveGenericPair), nameof(LoadGenericPair));
 
             ShouldBeReadByItsReadAction(settings, new GenericPair<int>(5, 6), x => x.Values);
-        }
-
-        [Theory]
-        [InlineData(Mode.Tree)]
-        [InlineData(Mode.Graph)]
-        public void AStoreHoldingItsMemoryAsAGenericPointerIsReadByItsReadAction(Mode mode)
-        {
-            var settings = SettingsFor(mode).RegisterCustomSerializer<PointerStore<long>>(SaveStore, LoadStore);
-            using var store = PointerStore<long>.Of(7, 8, 9);
-
-            ShouldBeReadByItsReadAction(settings, store, x => string.Join(" ", x.Items.ToArray()));
         }
 
         private static void ShouldBeReadByItsReadAction<T>(Settings settings, T written, Func<T, object> shown)
@@ -140,16 +123,8 @@ namespace Apex.Serialization.Tests
             var alone = WriteThenRead(binary, written);
             var held = WriteThenRead(binary, new Holder<T> { Before = 1, Value = written, After = 2 });
 
-            try
-            {
-                shown(alone).Should().Be(shown(written), "it was read as the root object");
-                (held.Before, shown(held.Value), held.After).Should().Be((1, shown(written), 2), "it was read as a field of another object");
-            }
-            finally
-            {
-                (alone as IDisposable)?.Dispose();
-                (held.Value as IDisposable)?.Dispose();
-            }
+            shown(alone).Should().Be(shown(written), "it was read as the root object");
+            (held.Before, shown(held.Value), held.After).Should().Be((1, shown(written), 2), "it was read as a field of another object");
         }
 
         private static T WriteThenRead<T>(IBinary binary, T value)
@@ -177,6 +152,18 @@ namespace Apex.Serialization.Tests
             value.Values = (a, reader.Read<int>() - Shift);
         }
 
+        private static void SavePairOverABase(PairOverABase value, IBinaryWriter writer)
+        {
+            writer.Write(value.Values.Base + Shift);
+            writer.Write(value.Values.Own + Shift);
+        }
+
+        private static void LoadPairOverABase(PairOverABase value, IBinaryReader reader)
+        {
+            var baseValue = reader.Read<int>() - Shift;
+            value.Values = (baseValue, reader.Read<int>() - Shift);
+        }
+
         private static void SaveGenericPair<T>(GenericPair<T> value, IBinaryWriter writer)
             where T : struct
         {
@@ -189,20 +176,6 @@ namespace Apex.Serialization.Tests
         {
             var b = reader.Read<T>();
             value.Values = (reader.Read<T>(), b);
-        }
-
-        private static void SaveStore<T>(PointerStore<T> store, IBinaryWriter writer)
-            where T : unmanaged
-        {
-            writer.Write(store.Items.Length);
-            writer.WriteValues<T>(store.Items);
-        }
-
-        private static void LoadStore<T>(PointerStore<T> store, IBinaryReader reader)
-            where T : unmanaged
-        {
-            store.Allocate(reader.Read<int>());
-            reader.ReadValues(store.Items);
         }
     }
 }

@@ -59,8 +59,8 @@ namespace Apex.Serialization.Internal
         /// derived type's expression tree runs on every invocation of the derived writer/reader, so the first
         /// EXECUTION — not the tree's compilation — is what pays each isolated variant's codegen, and
         /// <c>Precompile</c> never executes what it compiles. Hooking generation here, where the tree embeds
-        /// the call, applies exactly the gates the walk already passed (boundary, special-type, flattening,
-        /// constructor-deserialization) — a precompile-side re-walk would have to mirror those by hand.
+        /// the call, applies exactly the gates the walk already passed (boundary, special-type, flattening)
+        /// — a precompile-side re-walk would have to mirror those by hand.
         /// <paramref name="embeddedGenerateMethod"/> is the same closed MethodInfo the tree embeds, so the
         /// cached entry's delegate type cannot diverge from the one the embedded call casts to.
         ///
