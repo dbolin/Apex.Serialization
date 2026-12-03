@@ -267,10 +267,17 @@ namespace Apex.Serialization.Tests
             ShouldHold(destination.Items, written.Items.Length, FillPadded, "read in pieces");
         }
 
-        [Fact]
-        public void AStoreReadFromDataThatEndsEarlyThrowsBeforeItsReaderGoesOn()
+        public static TheoryData<string, int> TruncatedStoreLengths() => new TheoryData<string, int>
         {
-            using var written = Store<Padded>(3 * BufferedStream.MaxSize / sizeof(Padded), FillPadded);
+            { "shorter than the buffer", BufferedStream.MaxSize / 128 },
+            { "longer than the buffer", 3 * BufferedStream.MaxSize },
+        };
+
+        [Theory]
+        [MemberData(nameof(TruncatedStoreLengths))]
+        public void AStoreReadFromDataThatEndsEarlyThrowsBeforeItsReaderGoesOn(string length, int storeBytes)
+        {
+            using var written = Store<Padded>(storeBytes / sizeof(Padded), FillPadded);
             using var destination = new NativeStore<Padded>(written.Items.Length);
             var wentOn = false;
             using var binary = Binary.Create(BaseSettings(Mode.Tree).RegisterCustomSerializer<NativeStore<Padded>>(
@@ -284,8 +291,8 @@ namespace Apex.Serialization.Tests
 
             var read = () => binary.Read<NativeStore<Padded>>(new MemoryStream(data, 0, data.Length / 2));
 
-            read.Should().Throw<EndOfStreamException>();
-            wentOn.Should().BeFalse();
+            read.Should().Throw<EndOfStreamException>($"the store is {length}");
+            wentOn.Should().BeFalse($"the store is {length}");
         }
 
         [Theory]
@@ -325,9 +332,10 @@ namespace Apex.Serialization.Tests
             using var writingBytes = Binary.Create(BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<Refused>(
                 (_, writer) => writer.WriteValues<byte>(new byte[sizeof(T)]),
                 (_, _) => { }));
+            var placeholder = Written(writingBytes, new Refused());
 
             var write = () => writing.Write(new Refused(), new MemoryStream());
-            var read = () => reading.Read<Refused>(new MemoryStream(Written(writingBytes, new Refused())));
+            var read = () => reading.Read<Refused>(new MemoryStream(placeholder));
 
             write.Should().Throw<NotSupportedException>();
             read.Should().Throw<NotSupportedException>();
