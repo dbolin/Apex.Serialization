@@ -120,6 +120,26 @@ namespace Apex.Serialization.Tests
             public int After;
         }
 
+        public class NotAllowedBase
+        {
+            public int BaseValue;
+        }
+
+        public sealed class AllowedSubclass : NotAllowedBase
+        {
+            public int Own;
+        }
+
+        public unsafe class HoldsAPointer
+        {
+            public int* Pointer;
+        }
+
+        public sealed class WrittenByItsSerializer : HoldsAPointer
+        {
+            public int Own;
+        }
+
         public sealed class WrittenByAnAction
         {
             [NonSerialized]
@@ -198,6 +218,81 @@ namespace Apex.Serialization.Tests
         public void AnArrayThatIsExactlyItsDeclaredTypeIsWrittenWithoutItsType()
         {
             BytesOfValue(Array.Empty<object>()).Should().Be(sizeof(int));
+        }
+
+        public static TheoryData<object, object> CoreLibraryCollectionsAPlatformAssemblySubclassesBesideOnesNoneDoes()
+        {
+            return new TheoryData<object, object>
+            {
+                { new List<object>(), new List<string>() },
+                { new List<int>(), new List<string>() },
+                { new Dictionary<string, object>(), new Dictionary<string, string>() },
+            };
+        }
+
+        [Theory]
+        [MemberData(nameof(CoreLibraryCollectionsAPlatformAssemblySubclassesBesideOnesNoneDoes))]
+        public void AnExactCoreLibraryCollectionAPlatformAssemblySubclassesIsWrittenWithoutItsType<T, TOther>(T collection, TOther oneNothingSubclasses)
+            where T : class
+            where TOther : class
+        {
+            BytesOfValue(collection).Should().Be(BytesOfValue(oneNothingSubclasses));
+        }
+
+        [Fact]
+        public void AnInstanceOfExactlyAClassThatHasSubclassesIsWrittenWithoutItsType()
+        {
+            BytesOfValue(new Base<int>()).Should().Be(sizeof(int));
+        }
+
+        [Fact]
+        public void ASubclassTheSettingsAllowReadsBackWholeWhereABaseClassTheyDontAllowIsDeclared()
+        {
+            using var binary = Binary.Create(new Settings()
+                .MarkSerializable(typeof(Holder<>))
+                .MarkSerializable(typeof(AllowedSubclass)));
+            using var stream = new MemoryStream();
+            binary.Write(new Holder<NotAllowedBase> { Value = new AllowedSubclass { BaseValue = 5, Own = 6 } }, stream);
+            stream.Position = 0;
+
+            var read = binary.Read<Holder<NotAllowedBase>>(stream);
+
+            read.Value.Should().BeOfType<AllowedSubclass>().Which.Should().BeEquivalentTo(new AllowedSubclass { BaseValue = 5, Own = 6 });
+        }
+
+        [Fact]
+        public void ASubclassWithACustomSerializerReadsBackWhereABaseClassThatCantBeWrittenIsDeclared()
+        {
+            using var binary = Binary.Create(new Settings { SupportSerializationHooks = true }
+                .MarkSerializable(_ => true)
+                .RegisterCustomSerializer<WrittenByItsSerializer>((value, writer) => writer.Write(value.Own), (value, reader) => value.Own = reader.Read<int>()));
+            using var stream = new MemoryStream();
+            binary.Write(new Holder<HoldsAPointer> { Value = new WrittenByItsSerializer { Own = 6 } }, stream);
+            stream.Position = 0;
+
+            var read = binary.Read<Holder<HoldsAPointer>>(stream);
+
+            read.Value.Should().BeOfType<WrittenByItsSerializer>().Which.Own.Should().Be(6);
+        }
+
+        [Fact]
+        public void AnArrayOfIntegersOfTheOtherSignReadsBackAsItsOwnTypeWhereAnArrayOfIntegersIsDeclared()
+        {
+            RoundTrip(Held((int[])(object)new[] { 1u, uint.MaxValue }), (_, read) =>
+            {
+                read[1].Value.Should().BeOfType<uint[]>().Which.Should().Equal(1u, uint.MaxValue);
+                read[1].After.Should().Be(4);
+            });
+        }
+
+        [Fact]
+        public void AnArrayOfIntegersReadsBackAsItsOwnTypeWhereAnArrayOfAnEnumIsDeclared()
+        {
+            RoundTrip(Held((DayOfWeek[])(object)new[] { 1, 2 }), (_, read) =>
+            {
+                read[1].Value.Should().BeOfType<int[]>().Which.Should().Equal(1, 2);
+                read[1].After.Should().Be(4);
+            });
         }
 
         /// <summary>
@@ -307,6 +402,18 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
+        public void ASubclassLoadedAfterItsBaseClassWasWrittenReadsBackWholeInTreeModeWhereTheBaseClassIsDeclared()
+        {
+            WriteBeforeASubclassOfEarlyBaseLoads(new EarlyBase { BaseValue = 5 });
+            var late = Activator.CreateInstance(SubclassLoadedNow(typeof(EarlyBase))).As<EarlyBase>();
+            late.BaseValue = 5;
+            late.GetType().GetField("Own")?.SetValue(late, 6);
+
+            RoundTrip(Held(late), (written, read) => read.Should().BeEquivalentTo(written, options => options.PreferringRuntimeMemberTypes()),
+                settings => settings.SerializationMode == Mode.Tree);
+        }
+
+        [Fact]
         public void AnArrayOfASubclassLoadedAfterAnArrayOfItsBaseClassWasWrittenIsRefusedWhereThatArrayIsDeclared()
         {
             WriteBeforeASubclassOfEarlyBaseLoads(new[] { new EarlyBase { BaseValue = 5 } });
@@ -322,7 +429,7 @@ namespace Apex.Serialization.Tests
         {
             WriteBeforeASubclassOfEarlyBaseLoads(new[] { new EarlyBase { BaseValue = 5 } });
             var late = Array.CreateInstance(SubclassLoadedNow(typeof(EarlyBase)), 0).As<object[]>();
-            using var binary = Binary.Create(new Settings().MarkSerializable(_ => true));
+            using var binary = Binary.Create(new Settings { SerializationMode = Mode.Graph }.MarkSerializable(_ => true));
             using var stream = new MemoryStream();
             // Stands in for a process that loaded the subclass before it first wrote EarlyBase, which writes the same bytes.
             binary.Write(late, stream);
@@ -377,7 +484,7 @@ namespace Apex.Serialization.Tests
         private void WriteBeforeASubclassOfEarlyBaseLoads<T>(T value)
         {
             RoundTrip(Held(value));
-            StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(EarlyBase)).Should().BeTrue("a test that loads a subclass of EarlyBase needs EarlyBase taken for a class nothing derives from before then");
+            StaticTypeInfo.HasNoDescendents(typeof(EarlyBase)).Should().BeTrue("a test that loads a subclass of EarlyBase needs EarlyBase taken for a class nothing derives from before then");
         }
 
         /// <summary>

@@ -133,23 +133,19 @@ namespace Apex.Serialization.Internal
         private static readonly MethodInfo WriteTypeRefMethod =
             typeof(TBinary).GetMethod("WriteTypeRef", InstanceFlags)!;
 
-        private static readonly MethodInfo ThrowNotTheDeclaredTypeMethod =
-            typeof(ThrowHelper).GetMethod(nameof(ThrowHelper.ThrowNotTheDeclaredType), BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("ThrowNotTheDeclaredType not found");
+        private static readonly MethodInfo WriteAnotherTypeMethod =
+            typeof(TBinary).GetMethod("WriteAnotherType", InstanceFlags)
+            ?? throw new InvalidOperationException("WriteAnotherType not found");
 
-        private static readonly MethodInfo WriteArrayOfAnotherTypeMethod =
-            typeof(TBinary).GetMethod("WriteArrayOfAnotherType", InstanceFlags)
-            ?? throw new InvalidOperationException("WriteArrayOfAnotherType not found");
-
-        private static readonly MethodInfo ReadArrayOfAnotherTypeMethod =
-            typeof(TBinary).GetMethod("ReadArrayOfAnotherType", InstanceFlags)
-            ?? throw new InvalidOperationException("ReadArrayOfAnotherType not found");
+        private static readonly MethodInfo ReadAnotherTypeMethod =
+            typeof(TBinary).GetMethod("ReadAnotherType", InstanceFlags)
+            ?? throw new InvalidOperationException("ReadAnotherType not found");
 
         private static Expression ReadReferenceFlag(ParameterExpression stream, ParameterExpression output, Type type,
             Expression result, GotoExpression done)
         {
             var readFlag = Expression.Call(stream, BinaryStreamMethods<TStream>.GenericMethods<byte>.ReadValueMethodInfo);
-            if (!StaticTypeInfo.CanBeAnotherArrayType(type))
+            if (StaticTypeInfo.FormOf(type) != ReferenceForm.AsDeclaredOrWithItsType)
             {
                 return Expression.IfThen(Expression.Equal(readFlag, Expression.Constant((byte)0)), done);
             }
@@ -163,7 +159,7 @@ namespace Apex.Serialization.Internal
                     Expression.Block(
                         Expression.Assign(result,
                             Expression.Convert(
-                                Expression.Call(output, ReadArrayOfAnotherTypeMethod, flag, Expression.Constant(type, typeof(Type))),
+                                Expression.Call(output, ReadAnotherTypeMethod, flag, Expression.Constant(type, typeof(Type))),
                                 type)),
                         done)));
         }

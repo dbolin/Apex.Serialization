@@ -9,9 +9,7 @@ namespace Apex.Serialization.Internal.Reflection
 {
     internal static class StaticTypeInfo<T>
     {
-        internal static readonly ReferenceForm Form = StaticTypeInfo.CanBeAnotherArrayType(typeof(T))
-            ? ReferenceForm.ArrayAsDeclaredOrWithItsType
-            : StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(T)) ? ReferenceForm.AsDeclared : ReferenceForm.WithItsType;
+        internal static readonly ReferenceForm Form = StaticTypeInfo.FormOf(typeof(T), atAnEntryPoint: true);
         internal static bool IsNullable = typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(Nullable<>);
     }
 
@@ -19,51 +17,86 @@ namespace Apex.Serialization.Internal.Reflection
     {
         WithItsType,
         AsDeclared,
-        ArrayAsDeclaredOrWithItsType,
+        AsDeclaredOrWithItsType,
     }
 
     internal static class StaticTypeInfo
     {
         private static ConcurrentDictionary<Type, bool> _isSealedOrHasNoDescendantsMap = new ConcurrentDictionary<Type, bool>();
 
-        internal static bool IsSealedOrHasNoDescendents(Type t) => t.IsSealed || HasNoDescendents(t);
+        /// <summary>
+        /// How a reference declared as <paramref name="t"/> is written and read.  The declaration alone decides it, so
+        /// the generated code, the bytes and the version ids don't depend on which assemblies are loaded.  A class that
+        /// can be derived from, and an array that can be an array of another type, are written as declared when the
+        /// value is exactly <paramref name="t"/> and with its type when it isn't.  A sealed delegate type is written as
+        /// declared at an entry point (the root, an object a custom Action writes) and with its type wherever else it
+        /// is held.
+        /// </summary>
+        internal static ReferenceForm FormOf(Type t, bool atAnEntryPoint = false)
+        {
+            if (t.IsArray)
+            {
+                return CanBeAnotherArrayType(t) ? ReferenceForm.AsDeclaredOrWithItsType : ReferenceForm.AsDeclared;
+            }
+
+            if (typeof(Delegate).IsAssignableFrom(t) || typeof(Type).IsAssignableFrom(t))
+            {
+                return atAnEntryPoint && t.IsSealed ? ReferenceForm.AsDeclared : ReferenceForm.WithItsType;
+            }
+
+            if (t.IsSealed)
+            {
+                return ReferenceForm.AsDeclared;
+            }
+
+            return t.IsInterface || t.IsAbstract || t == typeof(object)
+                ? ReferenceForm.WithItsType
+                : ReferenceForm.AsDeclaredOrWithItsType;
+        }
+
+        internal static bool IsWrittenAsDeclaredWhenExact(Type t) => t.IsSealed || FormOf(t) == ReferenceForm.AsDeclaredOrWithItsType;
 
         /// <summary>
         /// Every array type is sealed, yet an array of a class is also an instance of the array type of each class and
-        /// interface its element type converts to.  Such an array is written as declared when it is exactly
-        /// <paramref name="t"/> and with its type when it isn't, whatever is known to derive from its element type,
-        /// so which of the two forms an array takes doesn't depend on which assemblies are loaded.
+        /// interface its element type converts to, and the runtime lets an array of an integer type or an enum be cast
+        /// to the array type of another of the same size (not <see cref="bool"/> or <see cref="char"/> arrays).
         /// </summary>
         internal static bool CanBeAnotherArrayType(Type t)
         {
             return t.IsArray && t.GetElementType() is { } elementType
-                && (elementType.IsArray ? CanBeAnotherArrayType(elementType) : !elementType.IsSealed);
+                && (elementType.IsArray
+                    ? CanBeAnotherArrayType(elementType)
+                    : !elementType.IsSealed || elementType.IsEnum || IsAnIntegerType(elementType));
+        }
+
+        private static bool IsAnIntegerType(Type t)
+        {
+            return t.IsPrimitive && t != typeof(float) && t != typeof(double) && t != typeof(bool) && t != typeof(char);
         }
 
         /// <summary>
-        /// An array of another type is refused where <paramref name="t"/> is declared when <paramref name="t"/>'s
-        /// innermost element type is taken for a type nothing derives from (<see cref="HasNoDescendents"/>, which
-        /// settles that answer here if nothing asked before): <see cref="CannotReferenceSelf"/> may have relied on
-        /// the answer for a type that reaches the array.
+        /// In graph mode a value of another type is refused where <paramref name="t"/> is declared when
+        /// <paramref name="t"/>, or for an array its innermost element type, is taken for a class nothing derives from
+        /// (<see cref="HasNoDescendents"/>, which settles that answer here if nothing asked before):
+        /// <see cref="CannotReferenceSelf"/> may have relied on the answer for a type that reaches the value.
         /// </summary>
-        internal static bool RulesOutAnotherArrayType(Type t)
+        internal static bool RulesOutAnotherType(Type t)
         {
-            var elementType = t;
-            while (elementType.IsArray && elementType.GetElementType() is { } inner)
+            var innermost = t;
+            while (innermost.IsArray && innermost.GetElementType() is { } elementType)
             {
-                elementType = inner;
+                innermost = elementType;
             }
 
-            return HasNoDescendents(elementType);
+            return !innermost.IsValueType && HasNoDescendents(innermost);
         }
 
         /// <summary>
-        /// A value declared as a class this answers true for is written and read as that class, without its type.  The
-        /// answer is given once per type, from the assemblies loaded when it is first asked, and code is generated from
-        /// it: an instance of a subclass the answer left out (one whose assembly loads later, or one
-        /// <see cref="Scan"/> doesn't count) is refused when it is written
-        /// (<see cref="ThrowHelper.ThrowNotTheDeclaredType"/>).  An array's own type is not this function's question:
-        /// see <see cref="CanBeAnotherArrayType"/>.
+        /// Whether nothing is known to derive from the class <paramref name="t"/>.  The answer is given once per type,
+        /// from the assemblies loaded when it is first asked, and <see cref="CannotReferenceSelf"/> rests on it, so an
+        /// instance of a subclass the answer left out (one whose assembly loads later, or one <see cref="Scan"/>
+        /// doesn't count) is refused where it matters (<see cref="RulesOutAnotherType"/>).  How a reference is written
+        /// doesn't depend on it: see <see cref="FormOf"/>.
         /// </summary>
         internal static bool HasNoDescendents(Type t)
         {

@@ -283,6 +283,35 @@ namespace Apex.Serialization.Tests
             read.Should().Throw<InvalidDataException>();
         }
 
+        public class Unrelated
+        {
+            public int Id;
+        }
+
+        [Fact]
+        public void AnObjectMarkedAsNeitherItsDeclaredClassNorAnotherThrows()
+        {
+            var payload = Write<Shape>(Mode.Tree, false, 3, new Circle());
+            payload[0].Should().Be(2, "the precondition: an object of another class than the declared one is marked 2");
+            payload[0] = 3;
+            using var binary = Serializer(Mode.Tree, false, 3);
+
+            var read = () => binary.Read<Shape>(new MemoryStream(payload));
+
+            read.Should().Throw<InvalidDataException>();
+        }
+
+        [Fact]
+        public void AnObjectOfAClassItsDeclaredClassCantHoldThrowsInsteadOfBeingRead()
+        {
+            var payload = Write<Shape>(Mode.Tree, false, 3, new Circle());
+            using var binary = Serializer(Mode.Tree, false, 3);
+
+            var read = () => binary.Read<Unrelated>(new MemoryStream(payload));
+
+            read.Should().Throw<InvalidDataException>();
+        }
+
         private const int NullFlag = sizeof(byte);
 
         [Fact]

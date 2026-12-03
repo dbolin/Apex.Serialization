@@ -331,7 +331,7 @@ namespace Apex.Serialization.Tests
             // The fixture only means anything while nothing in the test assembly subclasses UnsealedLeaf —
             // fail here, at the precondition, if that changes.
             typeof(UnsealedLeaf).IsSealed.Should().BeFalse();
-            StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(UnsealedLeaf)).Should().BeTrue();
+            StaticTypeInfo.HasNoDescendents(typeof(UnsealedLeaf)).Should().BeTrue();
 
             using var binary = CreateBinary(flattenClassHierarchy: false);
             binary.Precompile(typeof(UnsealedLeaf));
@@ -348,7 +348,7 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
-        public void PrecompilingATypeWithDescendentsSkipsSealedVariants()
+        public void PrecompilingATypeWithDescendentsGeneratesItsSealedVariantsToo()
         {
             using var binary = CreateBinary(flattenClassHierarchy: false);
             binary.Precompile(typeof(GatedBase));
@@ -356,9 +356,9 @@ namespace Apex.Serialization.Tests
             DynamicCodeMethods._virtualWriteMethods.Keys
                 .Should().Contain(k => k.Type == typeof(GatedBase) && k.IncludesTypeInfo);
             DynamicCodeMethods._virtualWriteMethods.Keys
-                .Should().NotContain(k => k.Type == typeof(GatedBase) && !k.IncludesTypeInfo && !k.Isolated);
+                .Should().Contain(k => k.Type == typeof(GatedBase) && !k.IncludesTypeInfo && !k.Isolated);
             DynamicCodeMethods._virtualReadMethods.Keys
-                .Should().NotContain(k => k.Type == typeof(GatedBase) && !k.IncludesTypeInfo && !k.Isolated);
+                .Should().Contain(k => k.Type == typeof(GatedBase) && !k.IncludesTypeInfo && !k.Isolated);
         }
 
         [Fact]

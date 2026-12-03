@@ -69,6 +69,10 @@ namespace Apex.Serialization
         private Type? _lastReadType;
         private ReadObject? _lastReadMethod;
 
+        private Type? _lastDeclaredTypeWrittenAsAnother;
+        private Type? _lastDeclaredTypeReadAsAnother;
+        private Type? _lastOtherTypeRead;
+
         private Type? _lastRefType;
         private int _lastRefIndex;
 
@@ -257,12 +261,11 @@ namespace Apex.Serialization
                 }
             }
 
-            // IsSealedOrHasNoDescendents rather than IsSealed: the write/read paths dispatch through the
-            // sealed variant when a declared type has no descendents, sealed or not (Delegate- and
-            // Type-derived types excepted — they stay polymorphic), so gating on IsSealed alone would leave
-            // unsealed leaf classes compiling their sealed variants on first use. Value types are covered
-            // because they are always IsSealed.
-            if(StaticTypeInfo.IsSealedOrHasNoDescendents(type))
+            // Not IsSealed alone: the write/read paths dispatch through the sealed variant for an
+            // instance that is exactly an unsealed class too (Delegate- and Type-derived types excepted —
+            // they stay polymorphic), so gating on IsSealed would leave unsealed classes compiling their
+            // sealed variants on first use. Value types are covered because they are always IsSealed.
+            if(StaticTypeInfo.IsWrittenAsDeclaredWhenExact(type))
             {
                 typeof(Binary<TStream, TSettingGen>).GetMethods().Single(x => x.IsGenericMethod && x.Name == "Precompile")
                     .MakeGenericMethod(type).Invoke(this, Array.Empty<object>());

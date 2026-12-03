@@ -263,15 +263,6 @@ namespace Apex.Serialization.Internal
                 }
             }
 
-            // The declared type was taken for one nothing derives from when this was generated.  An instance of a
-            // subclass that loaded since would otherwise be written as the declared type, without its own fields.
-            if (!shouldWriteTypeInfo && !isBoundary && !type.IsValueType && !type.IsSealed)
-            {
-                writeStatements.Add(Expression.IfThen(
-                    Expression.Not(Expression.TypeEqual(actualSource, type)),
-                    Expression.Call(ThrowNotTheDeclaredTypeMethod, Expression.Constant(type), actualSource)));
-            }
-
             if (shouldWriteTypeInfo)
             {
                 if (maxSizeNeeded > 0)
@@ -350,13 +341,13 @@ namespace Apex.Serialization.Internal
                 Expression writeNotNullFlag = Expression.Block(
                     Expression.Call(stream, BinaryStreamMethods<BufferedStream>.GenericMethods<byte>.WriteValueMethodInfo, Expression.Constant((byte)1))
                 );
-                if (StaticTypeInfo.CanBeAnotherArrayType(type))
+                if (!shouldWriteTypeInfo && StaticTypeInfo.FormOf(type) == ReferenceForm.AsDeclaredOrWithItsType)
                 {
                     writeNotNullFlag = Expression.IfThenElse(
                         Expression.TypeEqual(actualSource, type),
                         writeNotNullFlag,
                         Expression.Block(
-                            Expression.Call(output, WriteArrayOfAnotherTypeMethod, actualSource, Expression.Constant(type, typeof(Type))),
+                            Expression.Call(output, WriteAnotherTypeMethod, actualSource, Expression.Constant(type, typeof(Type))),
                             Expression.Continue(afterWriteLabel)
                         ));
                 }
@@ -523,10 +514,9 @@ namespace Apex.Serialization.Internal
                 return writeStruct;
             }
 
-            var shouldWriteTypeInfo = !StaticTypeInfo.IsSealedOrHasNoDescendents(declaredType) || typeof(Delegate).IsAssignableFrom(declaredType)
-                || typeof(Type).IsAssignableFrom(declaredType);
+            var form = StaticTypeInfo.FormOf(declaredType);
 
-            if (shouldWriteTypeInfo)
+            if (form == ReferenceForm.WithItsType)
             {
                 inlineWrite = false;
                 return Expression.Call(output, "WriteInternal", null, valueAccessExpression);
@@ -548,27 +538,31 @@ namespace Apex.Serialization.Internal
             }
             else
             {
-                if (visitedTypes.Contains(declaredType) || depth > settings.InliningMaxDepth)
+                var inPlace = visitedTypes.Contains(declaredType) || depth > settings.InliningMaxDepth
+                    ? null
+                    : GeneratedInPlace(declaredType, () =>
+                    {
+                        var temporaryVar = Expression.Variable(declaredType, "tempResult");
+                        var writeStatements = new List<Expression>
+                        {
+                            Expression.Assign(temporaryVar, valueAccessExpression)
+                        };
+                        writeStatements.AddRange(GetWriteStatementsForType(declaredType, settings, stream, output,
+                            temporaryVar, false, temporaryVar,
+                            visitedTypes.Add(declaredType), depth, writeNullByte: true));
+                        return Expression.Block(new[] { temporaryVar },
+                            writeStatements
+                            );
+                    });
+                if (inPlace != null)
                 {
-                    inlineWrite = false;
-                    var write = StaticTypeInfo.CanBeAnotherArrayType(declaredType) ? "WriteArrayInternal" : "WriteSealedInternal";
-                    return Expression.Call(output, write, new[] { declaredType }, valueAccessExpression, Expression.Constant(false));
+                    inlineWrite = true;
+                    return inPlace;
                 }
 
-                visitedTypes = visitedTypes.Add(declaredType);
-
-                inlineWrite = true;
-                var temporaryVar = Expression.Variable(declaredType, "tempResult");
-                var writeStatements = new List<Expression>
-                {
-                    Expression.Assign(temporaryVar, valueAccessExpression)
-                };
-                writeStatements.AddRange(GetWriteStatementsForType(declaredType, settings, stream, output,
-                    temporaryVar, false, temporaryVar,
-                    visitedTypes, depth, writeNullByte: true));
-                return Expression.Block(new[] { temporaryVar },
-                    writeStatements
-                    );
+                inlineWrite = false;
+                var write = form == ReferenceForm.AsDeclaredOrWithItsType ? "WriteExactOrWithItsTypeInternal" : "WriteSealedInternal";
+                return Expression.Call(output, write, new[] { declaredType }, valueAccessExpression, Expression.Constant(false));
             }
         }
 
@@ -1422,10 +1416,9 @@ namespace Apex.Serialization.Internal
                 return readStructExpression;
             }
 
-            var shouldReadTypeInfo = !StaticTypeInfo.IsSealedOrHasNoDescendents(declaredType) || typeof(Delegate).IsAssignableFrom(declaredType)
-                || typeof(Type).IsAssignableFrom(declaredType);
+            var form = StaticTypeInfo.FormOf(declaredType);
 
-            if (shouldReadTypeInfo)
+            if (form == ReferenceForm.WithItsType)
             {
                 isInlineRead = false;
                 return Expression.Convert(Expression.Call(output, "ReadInternal", null), declaredType);
@@ -1452,25 +1445,55 @@ namespace Apex.Serialization.Internal
             }
             else
             {
-                if(visitedTypes.Contains(declaredType) || depth > settings.InliningMaxDepth)
+                var variablesInPlace = new List<ParameterExpression>();
+                var inPlace = visitedTypes.Contains(declaredType) || depth > settings.InliningMaxDepth
+                    ? null
+                    : GeneratedInPlace(declaredType, () =>
+                    {
+                        var result = Expression.Variable(declaredType, "tempResult");
+                        variablesInPlace.Add(result);
+                        var readStatements = new List<Expression> {
+                                Expression.Assign(result, Expression.Default(declaredType))
+                            };
+                        readStatements.AddRange(GetReadStatementsForType(declaredType, settings, stream, output,
+                                result, variablesInPlace, visitedTypes.Add(declaredType), depth, readMetadata: true));
+                        readStatements.Add(result);
+                        return Expression.Block(readStatements);
+                    });
+                if (inPlace != null)
                 {
-                    isInlineRead = false;
-                    var read = StaticTypeInfo.CanBeAnotherArrayType(declaredType) ? "ReadArrayInternal" : "ReadSealedInternal";
-                    return Expression.Call(output, read, new[] { declaredType }, Expression.Constant(false));
+                    localVariables.AddRange(variablesInPlace);
+                    isInlineRead = true;
+                    return inPlace;
                 }
 
-                visitedTypes = visitedTypes.Add(declaredType);
+                isInlineRead = false;
+                var read = form == ReferenceForm.AsDeclaredOrWithItsType ? "ReadExactOrWithItsTypeInternal" : "ReadSealedInternal";
+                return Expression.Call(output, read, new[] { declaredType }, Expression.Constant(false));
+            }
+        }
 
-                isInlineRead = true;
-                var result = Expression.Variable(declaredType, "tempResult");
-                localVariables.Add(result);
-                var readStatements = new List<Expression> {
-                        Expression.Assign(result, Expression.Default(declaredType))
-                    };
-                readStatements.AddRange(GetReadStatementsForType(declaredType, settings, stream, output,
-                        result, localVariables, visitedTypes, depth, readMetadata: true));
-                readStatements.Add(result);
-                return Expression.Block(readStatements);
+        /// <summary>
+        /// The code of a class that can be derived from is generated in place where the class is declared, unless it
+        /// can't be generated: the settings don't allow the class, or it holds something that can't be written.  Such
+        /// a class can still be declared where only its subclasses are held, so its own code is left to the first
+        /// instance of exactly that class, which is where the failure is thrown.
+        /// </summary>
+        private static TGenerated? GeneratedInPlace<TGenerated>(Type declaredType, Func<TGenerated> generate)
+            where TGenerated : class
+        {
+            if (declaredType.IsArray || StaticTypeInfo.FormOf(declaredType) != ReferenceForm.AsDeclaredOrWithItsType)
+            {
+                return generate();
+            }
+
+            try
+            {
+                return generate();
+            }
+            catch (Exception e) when (e is InvalidOperationException || e is NotSupportedException)
+            {
+                return null;
             }
         }
 

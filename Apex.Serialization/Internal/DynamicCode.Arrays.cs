@@ -107,18 +107,14 @@ namespace Apex.Serialization.Internal
 
             var shouldWriteTypeInfo = typeof(Delegate).IsAssignableFrom(elementType) || typeof(Type).IsAssignableFrom(elementType);
 
-            if (!isSimpleWrite && StaticTypeInfo.IsSealedOrHasNoDescendents(elementType))
-            {
-                writeValue = Expression.Block(GetWriteStatementsForType(elementType, settings, stream, output,
+            var inPlace = !isSimpleWrite && StaticTypeInfo.IsWrittenAsDeclaredWhenExact(elementType)
+                ? GeneratedInPlace(elementType, () => Expression.Block(GetWriteStatementsForType(elementType, settings, stream, output,
                     accessExpression, shouldWriteTypeInfo, accessExpression,
-                    visitedTypes, depth, true));
-            }
-            else
-            {
-                writeValue = Expression.Block(
-                    ReserveConstantSize(stream, elementSize),
-                    writeValue);
-            }
+                    visitedTypes, depth, true)))
+                : null;
+            writeValue = inPlace ?? Expression.Block(
+                ReserveConstantSize(stream, elementSize),
+                writeValue);
 
             var loop = writeValue;
 
@@ -285,24 +281,30 @@ namespace Apex.Serialization.Internal
 
             var readValue = ReadValue(stream, output, settings, elementType, localVariables, visitedTypes, depth, out var isSimpleRead);
 
-            if (!isSimpleRead && StaticTypeInfo.IsSealedOrHasNoDescendents(elementType)
+            var variablesInPlace = new List<ParameterExpression>();
+            var inPlace = !isSimpleRead && StaticTypeInfo.IsWrittenAsDeclaredWhenExact(elementType)
                 && !typeof(Type).IsAssignableFrom(elementType)
-                && !typeof(Delegate).IsAssignableFrom(elementType))
+                && !typeof(Delegate).IsAssignableFrom(elementType)
+                ? GeneratedInPlace(elementType, () =>
+                {
+                    var fields = TypeFields.GetOrderedFields(elementType, settings);
+                    if (fields.Count > 2)
+                    {
+                        var tempVar = Expression.Variable(elementType, "tempElement");
+                        var elementReadStatements = GetReadStatementsForType(elementType, settings, stream, output,
+                            tempVar, variablesInPlace, visitedTypes, depth);
+                        elementReadStatements.Add(Expression.Assign(accessExpression, tempVar));
+                        return Expression.Block(new[] { tempVar }, elementReadStatements);
+                    }
+
+                    return Expression.Block(GetReadStatementsForType(elementType, settings, stream, output,
+                        accessExpression, variablesInPlace, visitedTypes, depth));
+                })
+                : null;
+            if (inPlace != null)
             {
-                var fields = TypeFields.GetOrderedFields(elementType, settings);
-                if (fields.Count > 2)
-                {
-                    var tempVar = Expression.Variable(elementType, "tempElement");
-                    var elementReadStatements = GetReadStatementsForType(elementType, settings, stream, output,
-                        tempVar, localVariables, visitedTypes, depth);
-                    elementReadStatements.Add(Expression.Assign(accessExpression, tempVar));
-                    readValue = Expression.Block(new[] { tempVar }, elementReadStatements);
-                }
-                else
-                {
-                    readValue = Expression.Block(GetReadStatementsForType(elementType, settings, stream, output,
-                        accessExpression, localVariables, visitedTypes, depth));
-                }
+                localVariables.AddRange(variablesInPlace);
+                readValue = inPlace;
 
                 if (!elementType.IsValueType)
                 {
