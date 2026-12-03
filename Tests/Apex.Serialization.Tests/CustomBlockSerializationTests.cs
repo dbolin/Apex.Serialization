@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using Apex.Serialization.Extensions;
 using FluentAssertions;
@@ -161,23 +160,6 @@ namespace Apex.Serialization.Tests
             }
         }
 
-        public sealed class Blob
-        {
-            public byte[] Bytes = [];
-
-            public static void Save(Blob blob, IBinaryWriter writer)
-            {
-                writer.Write(blob.Bytes.Length);
-                writer.WriteBytes(blob.Bytes);
-            }
-
-            public static void Load(Blob blob, IBinaryReader reader)
-            {
-                blob.Bytes = new byte[reader.Read<int>()];
-                reader.ReadBytes(blob.Bytes);
-            }
-        }
-
         private delegate void Fill<T>(ref T value, int index);
 
         private const byte FirstPoison = 0xAA;
@@ -253,22 +235,6 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
-        public void RawBytesAreWrittenAsTheyAreWithNothingElseAndReadBack()
-        {
-            var blob = new Blob { Bytes = Enumerable.Range(0, 5000).Select(i => (byte)(i * 7)).ToArray() };
-            using var writingOnlyTheCount = Binary.Create(BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<Blob>(
-                (value, writer) => writer.Write(value.Bytes.Length),
-                (_, _) => { }));
-
-            var written = WrittenTail(blob, blob.Bytes.Length);
-            var read = WriteThenRead(StoreSettings(Mode.Tree), blob, new MemoryStream());
-
-            written.Should().Equal(blob.Bytes);
-            WrittenLength(blob).Should().Be(Written(writingOnlyTheCount, blob).Length + blob.Bytes.Length);
-            read.Bytes.Should().Equal(blob.Bytes);
-        }
-
-        [Fact]
         public void ARunSplitAcrossSeveralCallsWritesTheSameBytesAndReadsBack()
         {
             const int writtenAtATime = 30_001;
@@ -322,26 +288,6 @@ namespace Apex.Serialization.Tests
             wentOn.Should().BeFalse();
         }
 
-        [Fact]
-        public void BytesReadFromDataThatEndsEarlyThrowBeforeTheirReaderGoesOn()
-        {
-            var wentOn = false;
-            using var binary = Binary.Create(BaseSettings(Mode.Tree).RegisterCustomSerializer<Blob>(
-                Blob.Save,
-                (blob, reader) =>
-                {
-                    blob.Bytes = new byte[reader.Read<int>()];
-                    reader.ReadBytes(blob.Bytes);
-                    wentOn = true;
-                }));
-            var data = Written(binary, new Blob { Bytes = new byte[5000] });
-
-            var read = () => binary.Read<Blob>(new MemoryStream(data, 0, data.Length / 2));
-
-            read.Should().Throw<EndOfStreamException>();
-            wentOn.Should().BeFalse();
-        }
-
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
@@ -377,7 +323,7 @@ namespace Apex.Serialization.Tests
             using var writing = Binary.Create(RunOfValues());
             using var reading = Binary.Create(RunOfValues());
             using var writingBytes = Binary.Create(BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<Refused>(
-                (_, writer) => writer.WriteBytes(new byte[sizeof(T)]),
+                (_, writer) => writer.WriteValues<byte>(new byte[sizeof(T)]),
                 (_, _) => { }));
 
             var write = () => writing.Write(new Refused(), new MemoryStream());
@@ -404,25 +350,17 @@ namespace Apex.Serialization.Tests
         public void AWriterAndReaderWithoutBlockMembersOfTheirOwnWriteAndReadTheSameBytes()
         {
             using var store = Store<Padded>(1000, FillPadded);
-            var blob = new Blob { Bytes = [1, 2, 3, 4, 5] };
             using var direct = Binary.Create(StoreSettings(Mode.Tree, versionIds: false));
             using var forwarding = Binary.Create(BaseSettings(Mode.Tree, versionIds: false)
                 .RegisterCustomSerializer<NativeStore<Padded>>(
                     (value, writer) => NativeStore<Padded>.Save(value, new ForwardingWriter(writer)),
-                    (value, reader) => NativeStore<Padded>.Load(value, new ForwardingReader(reader)))
-                .RegisterCustomSerializer<Blob>(
-                    (value, writer) => Blob.Save(value, new ForwardingWriter(writer)),
-                    (value, reader) => Blob.Load(value, new ForwardingReader(reader))));
+                    (value, reader) => NativeStore<Padded>.Load(value, new ForwardingReader(reader))));
 
             var storeBytes = Written(forwarding, store);
-            var blobBytes = Written(forwarding, blob);
             using var readStore = forwarding.Read<NativeStore<Padded>>(new MemoryStream(storeBytes));
-            var readBlob = forwarding.Read<Blob>(new MemoryStream(blobBytes));
 
             storeBytes.Should().Equal(Written(direct, store));
-            blobBytes.Should().Equal(Written(direct, blob));
             ShouldHold(readStore.Items, 1000, FillPadded, "read value by value");
-            readBlob.Bytes.Should().Equal(blob.Bytes);
         }
 
         private static void ShouldReadBack<T>(int fillerBytes, int blockBytes, Fill<T> fill, Stream stream, string because)
@@ -537,8 +475,7 @@ namespace Apex.Serialization.Tests
                 .RegisterCustomSerializer<NativeStore<Padded>>(NativeStore<Padded>.Save, NativeStore<Padded>.Load)
                 .RegisterCustomSerializer<NativeStore<Sized>>(NativeStore<Sized>.Save, NativeStore<Sized>.Load)
                 .RegisterCustomSerializer<Surrounded<Padded>>(Surrounded<Padded>.Save, Surrounded<Padded>.Load)
-                .RegisterCustomSerializer<Surrounded<Sized>>(Surrounded<Sized>.Save, Surrounded<Sized>.Load)
-                .RegisterCustomSerializer<Blob>(Blob.Save, Blob.Load);
+                .RegisterCustomSerializer<Surrounded<Sized>>(Surrounded<Sized>.Save, Surrounded<Sized>.Load);
         }
 
         private static T WriteThenRead<T>(Settings settings, T value, Stream stream)

@@ -28,14 +28,5 @@ namespace Apex.Serialization.Extensions
                 Write(value);
             }
         }
-
-        /// <summary>
-        /// Writes <paramref name="bytes"/> as they are and no length, to be read back with
-        /// <see cref="IBinaryReader.ReadBytes"/> in one call or several whose lengths add up to the same count.
-        /// </summary>
-        void WriteBytes(ReadOnlySpan<byte> bytes)
-        {
-            WriteValues(bytes);
-        }
     }
 }

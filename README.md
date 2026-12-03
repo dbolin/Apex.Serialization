@@ -146,14 +146,13 @@ Both the write Action and read Action will be called with an instance of the typ
         void Write<T>(T value) where T : struct;
         void WriteObject<T>(T value);
         void WriteValues<T>(ReadOnlySpan<T> values) where T : unmanaged;
-        void WriteBytes(ReadOnlySpan<byte> bytes);
 ```
 
 The Actions can optionally take a third parameter for context, which is set on the Binary instance with SetCustomHookContext.
 
 The reader has corresponding methods for reading back the values.  `Write<T>` and `Read<T>` take a value type that holds no reference or pointer and write and read it as its memory, with padding written as zeros; their behavior for any other type is undefined.  If multiple custom serializers match an object, they will all be called in the order in which they were registered.
 
-`WriteValues` writes a run of values straight from the memory they are in, and `WriteBytes` does the same for bytes, so data kept outside the managed heap doesn't have to be copied into an array or written one value at a time.  Neither writes a length: write the count yourself, and read that many values back with `ReadValues` or `ReadBytes`, which throw `EndOfStreamException` if the data ends before the span is full (and can leave it partly filled).  A run has no framing of its own, so it can be written or read in several calls whose lengths add up to the count.
+`WriteValues` writes a run of values straight from the memory they are in (raw bytes are a run of `byte`), so data kept outside the managed heap doesn't have to be copied into an array or written one value at a time.  It doesn't write a length: write the count yourself, and read that many values back with `ReadValues`, which throws `EndOfStreamException` if the data ends before the span is full (and can leave it partly filled).  A run has no framing of its own, so it can be written or read in several calls whose lengths add up to the count.
 
 `WriteValues` always writes the values as one copy of their memory, the way an array of them is written after its length when nothing stops that: padding is written as zeros, and a struct with a declared size as it is.  Every field is in that copy, a [NonSerialized] one included, and no custom serializer runs for the value type or for a value inside it.  A value type that holds a pointer, a function pointer included, is refused with `NotSupportedException`, since the copy would carry the address.  Memory the runtime didn't allocate may not be zeroed, so clear it first where equal values of a struct with a declared size have to write equal bytes.  A writer or reader of your own that doesn't supply these members gets them through its `Write<T>` and `Read<T>`, a value at a time, so the bytes are what its `Write<T>` writes and the end of the data is reported the way its `Read<T>` reports it.
 

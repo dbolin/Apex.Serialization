@@ -36,10 +36,5 @@ namespace Apex.Serialization.Extensions
             PointerCheck<T>.ThrowIfHoldsPointer();
             _instance.WriteBlittable(ref MemoryMarshal.GetReference(values), values.Length);
         }
-
-        public void WriteBytes(ReadOnlySpan<byte> bytes)
-        {
-            _instance._stream.WriteValues<byte>(bytes);
-        }
     }
 }

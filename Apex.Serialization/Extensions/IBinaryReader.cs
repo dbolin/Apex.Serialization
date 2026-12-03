@@ -28,14 +28,5 @@ namespace Apex.Serialization.Extensions
                 values[i] = Read<T>();
             }
         }
-
-        /// <summary>
-        /// Reads bytes <see cref="IBinaryWriter.WriteBytes"/> wrote and reports the end of the data as
-        /// <see cref="ReadValues{T}"/> does.
-        /// </summary>
-        void ReadBytes(Span<byte> bytes)
-        {
-            ReadValues(bytes);
-        }
     }
 }

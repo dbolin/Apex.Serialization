@@ -36,10 +36,5 @@ namespace Apex.Serialization.Extensions
             PointerCheck<T>.ThrowIfHoldsPointer();
             _instance.ReadBlittable(ref MemoryMarshal.GetReference(values), values.Length);
         }
-
-        public void ReadBytes(Span<byte> bytes)
-        {
-            _instance._stream.ReadBytes(bytes);
-        }
     }
 }
