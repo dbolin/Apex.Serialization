@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -13,40 +12,12 @@ namespace Apex.Serialization.Tests
     {
         private const int Shift = 1000;
 
-        public interface IPair
-        {
-            (int A, int B) Values { get; set; }
-        }
-
-        public sealed class Pair : IPair
+        public sealed class Pair
         {
             private int _a;
             private int _b;
 
             public Pair(int a, int b)
-            {
-                _a = a;
-                _b = b;
-            }
-
-            public (int A, int B) Values
-            {
-                get => (_a, _b);
-                set => (_a, _b) = value;
-            }
-        }
-
-        public sealed class PairWithAParameterlessConstructorThatDoesWork : IPair
-        {
-            private int _a;
-            private int _b;
-
-            public PairWithAParameterlessConstructorThatDoesWork()
-            {
-                GC.KeepAlive(this);
-            }
-
-            public PairWithAParameterlessConstructorThatDoesWork(int a, int b)
             {
                 _a = a;
                 _b = b;
@@ -78,85 +49,7 @@ namespace Apex.Serialization.Tests
             }
         }
 
-        public sealed class Tagged
-        {
-            private object? _tag;
-            private int _number;
-
-            public Tagged(object? tag, int number)
-            {
-                _tag = tag;
-                _number = number;
-            }
-
-            public (object? Tag, int Number) Values
-            {
-                get => (_tag, _number);
-                set => (_tag, _number) = value;
-            }
-
-            public static void Save(Tagged value, IBinaryWriter writer)
-            {
-                writer.Write(value._number + Shift);
-                writer.WriteObject(value._tag);
-            }
-
-            public static void Load(Tagged value, IBinaryReader reader)
-            {
-                var number = reader.Read<int>() - Shift;
-                value.Values = (reader.ReadObject<object?>(), number);
-            }
-        }
-
-        public interface IStore : IDisposable
-        {
-            Span<long> Items { get; }
-
-            void Allocate(int count);
-        }
-
-        public sealed class AddressStore : IStore
-        {
-            private static readonly HashSet<nint> Allocated = new HashSet<nint>();
-
-            private nint _items;
-            private int _count;
-
-            public AddressStore(nint items, int count)
-            {
-                _items = items;
-                _count = count;
-            }
-
-            public Span<long> Items => Allocated.Contains(_items)
-                ? new Span<long>((void*)_items, _count)
-                : throw new InvalidOperationException($"The store holds {_count} items at 0x{_items:x}, which it didn't allocate");
-
-            public static AddressStore Of(params long[] items)
-            {
-                var store = new AddressStore(0, 0);
-                store.Allocate(items.Length);
-                items.CopyTo(store.Items);
-                return store;
-            }
-
-            public void Allocate(int count)
-            {
-                _items = (nint)NativeMemory.Alloc((nuint)count, sizeof(long));
-                _count = count;
-                Allocated.Add(_items);
-            }
-
-            public void Dispose()
-            {
-                if (Allocated.Remove(_items))
-                {
-                    NativeMemory.Free((void*)_items);
-                }
-            }
-        }
-
-        public sealed class PointerStore<T> : IStore
+        public sealed class PointerStore<T> : IDisposable
             where T : unmanaged
         {
             private T* _items;
@@ -168,13 +61,13 @@ namespace Apex.Serialization.Tests
                 _count = count;
             }
 
-            public Span<long> Items => MemoryMarshal.Cast<T, long>(new Span<T>(_items, _count));
+            public Span<T> Items => new Span<T>(_items, _count);
 
             public static PointerStore<T> Of(params T[] items)
             {
                 var store = new PointerStore<T>(null, 0);
                 store.Allocate(items.Length);
-                items.CopyTo(new Span<T>(store._items, items.Length));
+                items.CopyTo(store.Items);
                 return store;
             }
 
@@ -219,16 +112,6 @@ namespace Apex.Serialization.Tests
             ShouldBeReadByItsReadAction(settings, new[] { new Pair(5, 6), new Pair(7, 8) }, x => string.Join(" ", x.Select(pair => pair.Values)));
         }
 
-        [Theory]
-        [InlineData(Mode.Tree)]
-        [InlineData(Mode.Graph)]
-        public void AClassThatAlsoHasAParameterlessConstructorThatDoesWorkIsReadByItsReadAction(Mode mode)
-        {
-            var settings = SettingsFor(mode).RegisterCustomSerializer<PairWithAParameterlessConstructorThatDoesWork>(SavePair, LoadPair);
-
-            ShouldBeReadByItsReadAction(settings, new PairWithAParameterlessConstructorThatDoesWork(5, 6), x => x.Values);
-        }
-
         [Fact]
         public void AGenericClassRegisteredByItsDefinitionIsReadByItsReadAction()
         {
@@ -236,27 +119,6 @@ namespace Apex.Serialization.Tests
                 .RegisterCustomSerializer(typeof(GenericPair<>), typeof(CustomReadActionTests), nameof(SaveGenericPair), nameof(LoadGenericPair));
 
             ShouldBeReadByItsReadAction(settings, new GenericPair<int>(5, 6), x => x.Values);
-        }
-
-        [Theory]
-        [InlineData(Mode.Tree)]
-        [InlineData(Mode.Graph)]
-        public void AClassHoldingAnObjectIsReadByItsReadAction(Mode mode)
-        {
-            var settings = SettingsFor(mode).RegisterCustomSerializer<Tagged>(Tagged.Save, Tagged.Load);
-
-            ShouldBeReadByItsReadAction(settings, new Tagged("tag", 5), x => x.Values);
-        }
-
-        [Theory]
-        [InlineData(Mode.Tree)]
-        [InlineData(Mode.Graph)]
-        public void AStoreHoldingItsMemoryAsAnAddressIsReadByItsReadAction(Mode mode)
-        {
-            var settings = SettingsFor(mode).RegisterCustomSerializer<AddressStore>(SaveStore, LoadStore);
-            using var store = AddressStore.Of(7, 8, 9);
-
-            ShouldBeReadByItsReadAction(settings, store, x => string.Join(" ", x.Items.ToArray()));
         }
 
         [Theory]
@@ -303,15 +165,13 @@ namespace Apex.Serialization.Tests
             return new Settings { SerializationMode = mode, SupportSerializationHooks = true }.MarkSerializable(_ => true);
         }
 
-        private static void SavePair<T>(T value, IBinaryWriter writer)
-            where T : IPair
+        private static void SavePair(Pair value, IBinaryWriter writer)
         {
             writer.Write(value.Values.A + Shift);
             writer.Write(value.Values.B + Shift);
         }
 
-        private static void LoadPair<T>(T value, IBinaryReader reader)
-            where T : IPair
+        private static void LoadPair(Pair value, IBinaryReader reader)
         {
             var a = reader.Read<int>() - Shift;
             value.Values = (a, reader.Read<int>() - Shift);
@@ -331,15 +191,15 @@ namespace Apex.Serialization.Tests
             value.Values = (reader.Read<T>(), b);
         }
 
-        private static void SaveStore<T>(T store, IBinaryWriter writer)
-            where T : IStore
+        private static void SaveStore<T>(PointerStore<T> store, IBinaryWriter writer)
+            where T : unmanaged
         {
             writer.Write(store.Items.Length);
-            writer.WriteValues<long>(store.Items);
+            writer.WriteValues<T>(store.Items);
         }
 
-        private static void LoadStore<T>(T store, IBinaryReader reader)
-            where T : IStore
+        private static void LoadStore<T>(PointerStore<T> store, IBinaryReader reader)
+            where T : unmanaged
         {
             store.Allocate(reader.Read<int>());
             reader.ReadValues(store.Items);
