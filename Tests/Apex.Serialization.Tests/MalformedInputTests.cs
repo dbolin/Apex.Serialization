@@ -52,6 +52,7 @@ namespace Apex.Serialization.Tests
             public int[,,]? Cube;
             public string?[]? Words;
             public object?[]? Mixed;
+            public object?[]? Texts;
             public Tagged[]? TaggedValues;
             public List<Dictionary<string, List<int>>>? Nested;
             public Func<int, int>? Adder;
@@ -248,6 +249,40 @@ namespace Apex.Serialization.Tests
             read.Should().Throw<InvalidDataException>();
         }
 
+        public class Shape
+        {
+            public int Id;
+        }
+
+        public sealed class Circle : Shape
+        {
+            public int Radius;
+        }
+
+        [Fact]
+        public void AnArrayMarkedAsNeitherItsDeclaredTypeNorAnotherThrows()
+        {
+            var payload = Write<Shape[]>(Mode.Tree, false, 3, new[] { new Circle() });
+            payload[0].Should().Be(2, "the precondition: an array of another type than the declared one is marked 2");
+            payload[0] = 3;
+            using var binary = Serializer(Mode.Tree, false, 3);
+
+            var read = () => binary.Read<Shape[]>(new MemoryStream(payload));
+
+            read.Should().Throw<InvalidDataException>();
+        }
+
+        [Fact]
+        public void AnArrayOfATypeItsDeclaredTypeCantHoldThrowsInsteadOfBeingRead()
+        {
+            var payload = Write<object[]>(Mode.Tree, false, 3, new[] { "a" });
+            using var binary = Serializer(Mode.Tree, false, 3);
+
+            var read = () => binary.Read<Shape[]>(new MemoryStream(payload));
+
+            read.Should().Throw<InvalidDataException>();
+        }
+
         private const int NullFlag = sizeof(byte);
 
         [Fact]
@@ -419,6 +454,7 @@ namespace Apex.Serialization.Tests
                 Cube = new int[2, 2, 2] { { { 1, 2 }, { 3, 4 } }, { { 5, 6 }, { 7, 8 } } },
                 Words = new[] { "alpha", null, "", "gamma" },
                 Mixed = new object?[] { root, 7, "eight", null, new[] { 9, 10 }, leaf },
+                Texts = new[] { "one", null, "three" },
                 TaggedValues = new[] { new Tagged { Tag = "x", Value = 1 }, new Tagged { Tag = "y", Value = 2 } },
                 Nested = new List<Dictionary<string, List<int>>>
                 {

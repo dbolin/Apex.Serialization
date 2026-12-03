@@ -264,8 +264,8 @@ namespace Apex.Serialization.Internal
             }
 
             // The declared type was taken for one nothing derives from when this was generated.  An instance of a
-            // subclass that loaded since, or an array of one, would otherwise be written as the declared type.
-            if (!shouldWriteTypeInfo && !isBoundary && !StaticTypeInfo.AllowsNoOtherType(type))
+            // subclass that loaded since would otherwise be written as the declared type, without its own fields.
+            if (!shouldWriteTypeInfo && !isBoundary && !type.IsValueType && !type.IsSealed)
             {
                 writeStatements.Add(Expression.IfThen(
                     Expression.Not(Expression.TypeEqual(actualSource, type)),
@@ -347,15 +347,27 @@ namespace Apex.Serialization.Internal
                 var afterWriteLabel = Expression.Label("afterWrite");
                 var wrapperStatements = new List<Expression>();
                 wrapperStatements.Add(ReserveConstantSize(stream, maxSizeNeeded + metaBytes));
+                Expression writeNotNullFlag = Expression.Block(
+                    Expression.Call(stream, BinaryStreamMethods<BufferedStream>.GenericMethods<byte>.WriteValueMethodInfo, Expression.Constant((byte)1))
+                );
+                if (StaticTypeInfo.CanBeAnotherArrayType(type))
+                {
+                    writeNotNullFlag = Expression.IfThenElse(
+                        Expression.TypeEqual(actualSource, type),
+                        writeNotNullFlag,
+                        Expression.Block(
+                            Expression.Call(output, WriteArrayOfAnotherTypeMethod, actualSource, Expression.Constant(type, typeof(Type))),
+                            Expression.Continue(afterWriteLabel)
+                        ));
+                }
+
                 wrapperStatements.Add(Expression.IfThenElse(
                         Expression.ReferenceEqual(actualSource, Expression.Constant(null)),
                         Expression.Block(
                             Expression.Call(stream, BinaryStreamMethods<BufferedStream>.GenericMethods<byte>.WriteValueMethodInfo, Expression.Constant((byte)0)),
                             Expression.Continue(afterWriteLabel)
                         ),
-                        Expression.Block(
-                            Expression.Call(stream, BinaryStreamMethods<BufferedStream>.GenericMethods<byte>.WriteValueMethodInfo, Expression.Constant((byte)1))
-                        )
+                        writeNotNullFlag
                     ));
                 if (writeStatements.Count > 0)
                 {
@@ -539,7 +551,8 @@ namespace Apex.Serialization.Internal
                 if (visitedTypes.Contains(declaredType) || depth > settings.InliningMaxDepth)
                 {
                     inlineWrite = false;
-                    return Expression.Call(output, "WriteSealedInternal", new[] { declaredType }, valueAccessExpression, Expression.Constant(false));
+                    var write = StaticTypeInfo.CanBeAnotherArrayType(declaredType) ? "WriteArrayInternal" : "WriteSealedInternal";
+                    return Expression.Call(output, write, new[] { declaredType }, valueAccessExpression, Expression.Constant(false));
                 }
 
                 visitedTypes = visitedTypes.Add(declaredType);
@@ -843,12 +856,7 @@ namespace Apex.Serialization.Internal
 
             if (readMetadata)
             {
-                readStatements.Add(
-                    Expression.IfThen(
-                            Expression.Equal(Expression.Call(stream, BinaryStreamMethods<TStream>.GenericMethods<byte>.ReadValueMethodInfo), Expression.Constant((byte)0)),
-                            Expression.Goto(skipReadLabel!)
-                        )
-                    );
+                readStatements.Add(ReadReferenceFlag(stream, output, type, result, Expression.Goto(skipReadLabel!)));
 
                 if (settings.SerializationMode == Mode.Graph && !type.IsValueType)
                 {
@@ -1447,7 +1455,8 @@ namespace Apex.Serialization.Internal
                 if(visitedTypes.Contains(declaredType) || depth > settings.InliningMaxDepth)
                 {
                     isInlineRead = false;
-                    return Expression.Call(output, "ReadSealedInternal", new[] { declaredType }, Expression.Constant(false));
+                    var read = StaticTypeInfo.CanBeAnotherArrayType(declaredType) ? "ReadArrayInternal" : "ReadSealedInternal";
+                    return Expression.Call(output, read, new[] { declaredType }, Expression.Constant(false));
                 }
 
                 visitedTypes = visitedTypes.Add(declaredType);

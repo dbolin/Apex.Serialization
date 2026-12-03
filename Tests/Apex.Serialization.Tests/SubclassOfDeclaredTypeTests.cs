@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Loader;
 using System.Threading;
+using Apex.Serialization.Extensions;
 using Apex.Serialization.Internal.Reflection;
 using FluentAssertions;
 using Xunit;
@@ -104,6 +105,12 @@ namespace Apex.Serialization.Tests
             public int After;
         }
 
+        public sealed class WrittenByAnAction
+        {
+            [NonSerialized]
+            public object[]? Value;
+        }
+
         public SubclassOfDeclaredTypeTests()
         {
             _modifySettings = settings => settings.MarkSerializable(_ => true);
@@ -177,23 +184,31 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
-        public void AnArrayWhoseElementTypeNothingDerivesFromIsWrittenWithoutItsType()
+        public void AnArrayAsTheRootDeclaredAsAnArrayOfItsElementsBaseTypeReadsBackAsItsOwnType()
         {
-            StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(string[])).Should().BeTrue();
+            RoundTrip<object[]>(new[] { "a", "b" }, (_, read) => read.Should().BeOfType<string[]>().Which.Should().Equal("a", "b"));
+        }
+
+        [Fact]
+        public void AnArrayACustomActionWritesAsAnArrayOfItsElementsBaseTypeReadsBackAsItsOwnType()
+        {
+            using var binary = Binary.Create(new Settings { SerializationMode = Mode.Graph, SupportSerializationHooks = true }
+                .MarkSerializable(_ => true)
+                .RegisterCustomSerializer<WrittenByAnAction>((x, writer) => writer.WriteObject(x.Value), (x, reader) => x.Value = reader.ReadObject<object[]>()));
+            using var stream = new MemoryStream();
+            binary.Write(new WrittenByAnAction { Value = new[] { "a", "b" } }, stream);
+            stream.Position = 0;
+
+            var read = binary.Read<WrittenByAnAction>(stream);
+
+            read.Value.Should().BeOfType<string[]>().Which.Should().Equal("a", "b");
         }
 
         [Fact]
         public void ASubclassLoadedAfterItsBaseClassWasWrittenIsRefusedWhereTheBaseClassIsDeclared()
         {
             RoundTrip(Held(new EarlyBase { BaseValue = 5 }));
-            var assembly = EmitAndLoad(module =>
-            {
-                var subclass = module.DefineType("Late.Subclass", TypeAttributes.Public, typeof(EarlyBase));
-                subclass.DefineField("Own", typeof(int), FieldAttributes.Public);
-                subclass.DefineDefaultConstructor(MethodAttributes.Public);
-                subclass.CreateType();
-            });
-            var late = Create(assembly, "Late.Subclass").As<EarlyBase>();
+            var late = Activator.CreateInstance(SubclassOfEarlyBaseLoadedNow()).As<EarlyBase>();
 
             Action write = () => RoundTrip(Held(late));
 
@@ -204,17 +219,27 @@ namespace Apex.Serialization.Tests
         public void AnArrayOfASubclassLoadedAfterAnArrayOfItsBaseClassWasWrittenIsRefusedWhereThatArrayIsDeclared()
         {
             RoundTrip(Held(new[] { new EarlyBase { BaseValue = 5 } }));
-            var assembly = EmitAndLoad(module =>
-            {
-                var subclass = module.DefineType("Late.Subclass", TypeAttributes.Public, typeof(EarlyBase));
-                subclass.DefineDefaultConstructor(MethodAttributes.Public);
-                subclass.CreateType();
-            });
-            var late = Array.CreateInstance(Create(assembly, "Late.Subclass").GetType(), 0).As<EarlyBase[]>();
+            var late = Array.CreateInstance(SubclassOfEarlyBaseLoadedNow(), 0).As<EarlyBase[]>();
 
             Action write = () => RoundTrip(Held(late));
 
             write.Should().Throw<InvalidOperationException>().WithMessage("*Late.Subclass[]*EarlyBase[]*");
+        }
+
+        [Fact]
+        public void AnArrayOfASubclassLoadedAfterAnArrayOfItsBaseClassWasWrittenIsRefusedWhenReadWhereThatArrayIsDeclared()
+        {
+            RoundTrip(Held(new[] { new EarlyBase { BaseValue = 5 } }));
+            var late = Array.CreateInstance(SubclassOfEarlyBaseLoadedNow(), 0).As<object[]>();
+            using var binary = Binary.Create(new Settings().MarkSerializable(_ => true));
+            using var stream = new MemoryStream();
+            // Stands in for a process that loaded the subclass before it first wrote EarlyBase, which writes the same bytes.
+            binary.Write(late, stream);
+            stream.Position = 0;
+
+            Action read = () => binary.Read<EarlyBase[]>(stream);
+
+            read.Should().Throw<InvalidDataException>().WithMessage("*EarlyBase[]*");
         }
 
         [Fact]
@@ -245,6 +270,18 @@ namespace Apex.Serialization.Tests
             holder.GetType().GetField("After")?.SetValue(holder, 2);
 
             RoundTrip(new[] { holder, holder }, (written, read) => read.Should().BeEquivalentTo(written, options => options.PreferringRuntimeMemberTypes()));
+        }
+
+        private static Type SubclassOfEarlyBaseLoadedNow()
+        {
+            var assembly = EmitAndLoad(module =>
+            {
+                var subclass = module.DefineType("Late.Subclass", TypeAttributes.Public, typeof(EarlyBase));
+                subclass.DefineField("Own", typeof(int), FieldAttributes.Public);
+                subclass.DefineDefaultConstructor(MethodAttributes.Public);
+                subclass.CreateType();
+            });
+            return Create(assembly, "Late.Subclass").GetType();
         }
 
         private static int _emitted;

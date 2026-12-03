@@ -68,6 +68,34 @@ namespace Apex.Serialization.Internal
         }
 
         [DoesNotReturn]
+        internal static void ThrowArrayOfALaterLoadedType(Type declaredType, object value)
+        {
+            throw new InvalidOperationException(
+                $"An array of type {value.GetType().FullName} can't be written where {declaredType.FullName} is declared, because the declared element type is already taken for a type nothing derives from."
+                + " Load the assembly that defines the subclass before the serializer first writes or reads the declared element type or a type that holds it.");
+        }
+
+        [DoesNotReturn]
+        internal static void ThrowArrayOfALaterLoadedTypeInData(Type declaredType)
+        {
+            throw new InvalidDataException(
+                $"The serialized data holds an array of another type where {declaredType.FullName} is declared, but the declared element type is already taken for a type nothing derives from."
+                + " Load the assembly that defines the subclass before the serializer first writes or reads the declared element type or a type that holds it.");
+        }
+
+        [DoesNotReturn]
+        internal static void ThrowInvalidArrayFlag(byte flag, Type declaredType)
+        {
+            throw new InvalidDataException($"The serialized data marks an array declared as {declaredType.FullName} with {flag}, which the writer never writes");
+        }
+
+        [DoesNotReturn]
+        internal static void ThrowNotAnArrayOfTheDeclaredType(Type type, Type declaredType)
+        {
+            throw new InvalidDataException($"The serialized data holds an object of type {type.FullName} where {declaredType.FullName} is declared, which it can't be held as");
+        }
+
+        [DoesNotReturn]
         internal static void ThrowImpossibleObjectType(Type type)
         {
             throw new InvalidDataException($"The serialized data holds an object of type {type.FullName}, which isn't a type an object can be read as");

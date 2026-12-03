@@ -306,25 +306,22 @@ namespace Apex.Serialization.Internal
 
                 if (!elementType.IsValueType)
                 {
+                    var nextElement = Expression.Continue(continueLabels[continueLabels.Count - 1]);
+                    var readFlag = ReadReferenceFlag(stream, output, elementType, accessExpression, nextElement);
                     if (settings.SerializationMode == Mode.Graph)
                     {
                         var refIndex = Expression.Variable(typeof(int), "refIndex");
-                        readValue = Expression.Block(
+                        readValue = Expression.Block(new[] { refIndex },
                             Expression.Call(output, CheckReadingObjectReference),
                             ReserveConstantSize(stream, 5),
-                            Expression.IfThenElse(
-                                Expression.Equal(Expression.Call(stream, BinaryStreamMethods<TStream>.GenericMethods<byte>.ReadValueMethodInfo), Expression.Constant((byte)0)),
-                                Expression.Continue(continueLabels[continueLabels.Count - 1]),
-                                Expression.Block(new[] { refIndex },
-                                    Expression.Assign(refIndex, Expression.Call(stream, BinaryStreamMethods<TStream>.GenericMethods<int>.ReadValueMethodInfo)),
-                                    Expression.IfThen(
-                                        Expression.NotEqual(refIndex, Expression.Constant(-1)),
-                                        Expression.Block(
-                                            Expression.Assign(accessExpression,
-                                                Expression.Convert(Expression.Call(output, GetSavedReferenceMethod, refIndex), elementType)),
-                                            Expression.Continue(continueLabels[continueLabels.Count - 1])
-                                        )
-                                    )
+                            readFlag,
+                            Expression.Assign(refIndex, Expression.Call(stream, BinaryStreamMethods<TStream>.GenericMethods<int>.ReadValueMethodInfo)),
+                            Expression.IfThen(
+                                Expression.NotEqual(refIndex, Expression.Constant(-1)),
+                                Expression.Block(
+                                    Expression.Assign(accessExpression,
+                                        Expression.Convert(Expression.Call(output, GetSavedReferenceMethod, refIndex), elementType)),
+                                    nextElement
                                 )
                             ),
                             readValue
@@ -334,10 +331,7 @@ namespace Apex.Serialization.Internal
                     {
                         readValue = Expression.Block(
                             ReserveConstantSize(stream, 1),
-                            Expression.IfThen(
-                                Expression.Equal(Expression.Call(stream, BinaryStreamMethods<TStream>.GenericMethods<byte>.ReadValueMethodInfo), Expression.Constant((byte)0)),
-                                Expression.Continue(continueLabels[continueLabels.Count - 1])
-                            ),
+                            readFlag,
                             readValue
                         );
                     }

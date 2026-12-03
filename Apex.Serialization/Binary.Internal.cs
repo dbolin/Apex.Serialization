@@ -16,20 +16,25 @@ namespace Apex.Serialization
     {
         internal void WriteObjectEntry<T>(T value)
         {
-            if (StaticTypeInfo<T>.IsSealedOrHasNoDescendents)
+            if (typeof(T).IsValueType)
             {
-                if (StaticTypeInfo<T>.IsValueType)
-                {
-                    WriteValueInternal(value!, Settings.UseSerializedVersionId);
-                }
-                else
-                {
-                    WriteSealedInternal(value, Settings.UseSerializedVersionId);
-                }
+                WriteValueInternal(value!, Settings.UseSerializedVersionId);
+                return;
             }
-            else
+
+            switch (StaticTypeInfo<T>.Form)
             {
-                WriteInternal(value);
+                case ReferenceForm.AsDeclared:
+                    WriteSealedInternal(value, Settings.UseSerializedVersionId);
+                    break;
+                case ReferenceForm.ArrayAsDeclaredOrWithItsType:
+                    WriteArrayInternal(value, Settings.UseSerializedVersionId);
+                    break;
+                case ReferenceForm.WithItsType:
+                    WriteInternal(value);
+                    break;
+                default:
+                    throw new UnreachableException();
             }
         }
 
@@ -44,7 +49,13 @@ namespace Apex.Serialization
                 return ReadValueInternal<T>(Settings.UseSerializedVersionId);
             }
 
-            return StaticTypeInfo<T>.IsSealedOrHasNoDescendents ? ReadSealedInternal<T>(Settings.UseSerializedVersionId) : (T)ReadInternal();
+            return StaticTypeInfo<T>.Form switch
+            {
+                ReferenceForm.AsDeclared => ReadSealedInternal<T>(Settings.UseSerializedVersionId),
+                ReferenceForm.ArrayAsDeclaredOrWithItsType => ReadArrayInternal<T>(Settings.UseSerializedVersionId),
+                ReferenceForm.WithItsType => (T)ReadInternal(),
+                _ => throw new UnreachableException(),
+            };
         }
 
         /// <summary>
@@ -64,7 +75,7 @@ namespace Apex.Serialization
                 var root = _rootRead;
                 if (root is ReadMethods<T, TStream, TSettingGen>.ReadSealed method)
                 {
-                    if (ReadSealedHeader(Settings.UseSerializedVersionId, out T result))
+                    if (ReadSealedHeader(Settings.UseSerializedVersionId, false, out T result))
                     {
                         return result;
                     }
@@ -84,9 +95,18 @@ namespace Apex.Serialization
                     return result;
                 }
 
-                _rootRead = StaticTypeInfo<T>.IsSealedOrHasNoDescendents
-                    ? ReadMethods<T, TStream, TSettingGen>.Method ?? (object)SealedRoot<T>.Instance
-                    : PolymorphicRoot<T>.Instance;
+                if (root is ArrayRoot<T>)
+                {
+                    return ReadArrayInternal<T>(Settings.UseSerializedVersionId);
+                }
+
+                _rootRead = StaticTypeInfo<T>.Form switch
+                {
+                    ReferenceForm.AsDeclared => ReadMethods<T, TStream, TSettingGen>.Method ?? (object)SealedRoot<T>.Instance,
+                    ReferenceForm.ArrayAsDeclaredOrWithItsType => ArrayRoot<T>.Instance,
+                    ReferenceForm.WithItsType => PolymorphicRoot<T>.Instance,
+                    _ => throw new UnreachableException(),
+                };
             }
         }
 
@@ -105,6 +125,11 @@ namespace Apex.Serialization
             internal static readonly SealedRoot<T> Instance = new SealedRoot<T>();
         }
 
+        private sealed class ArrayRoot<T>
+        {
+            internal static readonly ArrayRoot<T> Instance = new ArrayRoot<T>();
+        }
+
         /// <summary>
         /// Every object read starts here, so data nested deeper than the stack can hold ends in
         /// <see cref="InsufficientExecutionStackException"/> rather than a stack overflow.
@@ -113,16 +138,16 @@ namespace Apex.Serialization
         private void EnsureSufficientStack() => StackLimit.Ensure(_stackStart, _stackSpan);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool ReadSealedHeader<T>(bool useSerializedVersionId, out T result)
+        private bool ReadSealedHeader<T>(bool useSerializedVersionId, bool canBeAnotherArrayType, out T result)
         {
             EnsureSufficientStack();
-            return ReadObjectRefHeader(useSerializedVersionId, out result);
+            return ReadObjectRefHeader(useSerializedVersionId, canBeAnotherArrayType, out result);
         }
 
         internal object ReadInternal()
         {
             EnsureSufficientStack();
-            if (ReadObjectRefHeader<object>(false, out var result))
+            if (ReadObjectRefHeader<object>(false, false, out var result))
             {
                 return result;
             }
@@ -261,12 +286,69 @@ namespace Apex.Serialization
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal T ReadSealedInternal<T>(bool useSerializedVersionId)
         {
-            if (ReadSealedHeader(useSerializedVersionId, out T result))
+            if (ReadSealedHeader(useSerializedVersionId, false, out T result))
             {
                 return result;
             }
 
             var method = ReadMethods<T, TStream, TSettingGen>.Method ?? GenerateSealedRead<T>();
+            return method(ref _stream, this);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal T ReadArrayInternal<T>(bool useSerializedVersionId)
+        {
+            if (ReadSealedHeader(useSerializedVersionId, true, out T result))
+            {
+                return result;
+            }
+
+            var method = ReadMethods<T, TStream, TSettingGen>.Method ?? GenerateSealedRead<T>();
+            return method(ref _stream, this);
+        }
+
+        /// <summary>
+        /// Follows 0 for null and 1 for an array that is exactly its declared type.  The array's reference and type
+        /// come after it, as they come after the flag of a value written with its type.
+        /// </summary>
+        private const byte ArrayOfAnotherTypeFlag = 2;
+
+        /// <summary>
+        /// The type comes from the data, so it is checked against the declared type before an object of it is read.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal object ReadArrayOfAnotherType(byte flag, Type declaredType)
+        {
+            if (flag != ArrayOfAnotherTypeFlag)
+            {
+                ThrowHelper.ThrowInvalidArrayFlag(flag, declaredType);
+            }
+
+            if (StaticTypeInfo.RulesOutAnotherArrayType(declaredType))
+            {
+                ThrowHelper.ThrowArrayOfALaterLoadedTypeInData(declaredType);
+            }
+
+            EnsureSufficientStack();
+            if (Settings.SerializationMode == Mode.Graph)
+            {
+                CheckReadingObjectReference();
+                _stream.ReserveSize(4);
+                var refNo = _stream.Read<int>();
+                if (refNo != -1)
+                {
+                    return GetSavedReference(refNo);
+                }
+            }
+
+            var type = ReadTypeRef(Settings.UseSerializedVersionId);
+            if (!declaredType.IsAssignableFrom(type))
+            {
+                ThrowHelper.ThrowNotAnArrayOfTheDeclaredType(type, declaredType);
+            }
+
+            ref var method = ref VirtualReadMethods.GetOrAddValueRef(type);
+            method ??= GenerateObjectRead(type);
             return method(ref _stream, this);
         }
 
@@ -281,13 +363,19 @@ namespace Apex.Serialization
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool ReadObjectRefHeader<T>(bool checkSerializedVersionId, out T result)
+        private bool ReadObjectRefHeader<T>(bool checkSerializedVersionId, bool canBeAnotherArrayType, out T result)
         {
             result = default!;
             _stream.ReserveSize(9);
-            var isNull = _stream.Read<byte>() == 0;
-            if (isNull)
+            var flag = _stream.Read<byte>();
+            if (flag == 0)
             {
+                return true;
+            }
+
+            if (canBeAnotherArrayType && flag != 1)
+            {
+                result = (T)ReadArrayOfAnotherType(flag, typeof(T));
                 return true;
             }
 
@@ -921,6 +1009,33 @@ namespace Apex.Serialization
             _stream.ReserveSize(4);
             var id = GetSerializedVersionUniqueId<T>();
             _stream.Write(id);
+        }
+
+        internal void WriteArrayInternal<T>(T value, bool useSerializedVersionId)
+        {
+            if (value is null || value.GetType() == typeof(T))
+            {
+                WriteSealedInternal(value, useSerializedVersionId);
+                return;
+            }
+
+            WriteArrayOfAnotherType(value, typeof(T));
+        }
+
+        internal void WriteArrayOfAnotherType(object value, Type declaredType)
+        {
+            if (StaticTypeInfo.RulesOutAnotherArrayType(declaredType))
+            {
+                ThrowHelper.ThrowArrayOfALaterLoadedType(declaredType, value);
+            }
+
+            _stream.ReserveSize(1);
+            _stream.Write(ArrayOfAnotherTypeFlag);
+
+            var type = value.GetType();
+            ref var method = ref VirtualWriteMethods.GetOrAddValueRef(type);
+            method ??= DynamicCode<TStream, Binary<TStream, TSettingGen>>.GenerateWriteMethod<WriteObject>(type, Settings, true, false);
+            method(value, ref _stream, this);
         }
 
         internal void WriteSealedInternal<T>(T value, bool useSerializedVersionId)

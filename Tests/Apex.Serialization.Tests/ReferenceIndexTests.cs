@@ -23,17 +23,16 @@ namespace Apex.Serialization.Tests
 
         /// <summary>
         /// Elements are written last to first, so the first element is written last, as its null flag and a reference to
-        /// the type the second element's id introduced.  The array's own type comes before both, since an object[] can be
-        /// an array of any class.
+        /// the type the second element's id introduced.
         /// </summary>
         [Fact]
         public void ATypeReferenceToTheLastTypeReadReadsAndOnePastItOrZeroIsRejected()
         {
             using var binary = Serializer(Mode.Tree);
             var payload = Written(binary, new object?[] { new Empty(), new Empty() });
-            LastInt(payload).Should().Be(2, "the array's type and one element's have been read when the reference is");
+            LastInt(payload).Should().Be(1, "one type has been read when the reference is");
 
-            ReadWithLastIntAs(binary, payload, 3).Should().Throw<InvalidDataException>().WithMessage("*refers to type 3*");
+            ReadWithLastIntAs(binary, payload, 2).Should().Throw<InvalidDataException>().WithMessage("*refers to type 2*");
             ReadWithLastIntAs(binary, payload, 0).Should().Throw<InvalidDataException>().WithMessage("*refers to type 0*");
             binary.Read<object?[]>(new MemoryStream(payload)).Should().HaveCount(2).And.AllBeOfType<Empty>();
         }

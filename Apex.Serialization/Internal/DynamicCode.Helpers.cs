@@ -137,6 +137,37 @@ namespace Apex.Serialization.Internal
             typeof(ThrowHelper).GetMethod(nameof(ThrowHelper.ThrowNotTheDeclaredType), BindingFlags.Static | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("ThrowNotTheDeclaredType not found");
 
+        private static readonly MethodInfo WriteArrayOfAnotherTypeMethod =
+            typeof(TBinary).GetMethod("WriteArrayOfAnotherType", InstanceFlags)
+            ?? throw new InvalidOperationException("WriteArrayOfAnotherType not found");
+
+        private static readonly MethodInfo ReadArrayOfAnotherTypeMethod =
+            typeof(TBinary).GetMethod("ReadArrayOfAnotherType", InstanceFlags)
+            ?? throw new InvalidOperationException("ReadArrayOfAnotherType not found");
+
+        private static Expression ReadReferenceFlag(ParameterExpression stream, ParameterExpression output, Type type,
+            Expression result, GotoExpression done)
+        {
+            var readFlag = Expression.Call(stream, BinaryStreamMethods<TStream>.GenericMethods<byte>.ReadValueMethodInfo);
+            if (!StaticTypeInfo.CanBeAnotherArrayType(type))
+            {
+                return Expression.IfThen(Expression.Equal(readFlag, Expression.Constant((byte)0)), done);
+            }
+
+            var flag = Expression.Variable(typeof(byte), "flag");
+            return Expression.Block(new[] { flag },
+                Expression.Assign(flag, readFlag),
+                Expression.IfThen(Expression.Equal(flag, Expression.Constant((byte)0)), done),
+                Expression.IfThen(
+                    Expression.NotEqual(flag, Expression.Constant((byte)1)),
+                    Expression.Block(
+                        Expression.Assign(result,
+                            Expression.Convert(
+                                Expression.Call(output, ReadArrayOfAnotherTypeMethod, flag, Expression.Constant(type, typeof(Type))),
+                                type)),
+                        done)));
+        }
+
         private static readonly MethodInfo ReadTypeRefMethod =
             typeof(TBinary).GetMethod("ReadTypeRef", InstanceFlags)!;
 

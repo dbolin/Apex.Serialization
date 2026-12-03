@@ -9,25 +9,53 @@ namespace Apex.Serialization.Internal.Reflection
 {
     internal static class StaticTypeInfo<T>
     {
-        internal static bool IsSealedOrHasNoDescendents = StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(T));
-        internal static bool IsValueType = typeof(T).IsValueType;
+        internal static readonly ReferenceForm Form = StaticTypeInfo.CanBeAnotherArrayType(typeof(T))
+            ? ReferenceForm.ArrayAsDeclaredOrWithItsType
+            : StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(T)) ? ReferenceForm.AsDeclared : ReferenceForm.WithItsType;
         internal static bool IsNullable = typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(Nullable<>);
+    }
+
+    internal enum ReferenceForm
+    {
+        WithItsType,
+        AsDeclared,
+        ArrayAsDeclaredOrWithItsType,
     }
 
     internal static class StaticTypeInfo
     {
         private static ConcurrentDictionary<Type, bool> _isSealedOrHasNoDescendantsMap = new ConcurrentDictionary<Type, bool>();
 
-        internal static bool IsSealedOrHasNoDescendents(Type t) => AllowsNoOtherType(t) || HasNoDescendents(t);
+        internal static bool IsSealedOrHasNoDescendents(Type t) => t.IsSealed || HasNoDescendents(t);
 
         /// <summary>
-        /// Whether the declaration of <paramref name="t"/> alone rules out an instance of another type.  Every array
-        /// type is sealed, yet an array of a class is also an instance of the array type of each class and interface
-        /// its element type converts to, so an array answers as its element type does.
+        /// Whether a value declared as the array type <paramref name="t"/> can be an array of another type.  Every
+        /// array type is sealed, yet an array of a class is also an instance of the array type of each class and
+        /// interface its element type converts to.  Such an array is written as declared when it is exactly
+        /// <paramref name="t"/> and with its type when it isn't, whatever is known to derive from its element type,
+        /// so the code generated for an array and the bytes it writes don't depend on which assemblies are loaded.
         /// </summary>
-        internal static bool AllowsNoOtherType(Type t)
+        internal static bool CanBeAnotherArrayType(Type t)
         {
-            return t.IsArray && t.GetElementType() is { } elementType ? AllowsNoOtherType(elementType) : t.IsSealed;
+            return t.IsArray && t.GetElementType() is { } elementType
+                && (elementType.IsArray ? CanBeAnotherArrayType(elementType) : !elementType.IsSealed);
+        }
+
+        /// <summary>
+        /// Whether an array of another type is refused where the array type <paramref name="t"/> is declared.  It is
+        /// once <paramref name="t"/>'s element type has been answered as a type nothing derives from: the other
+        /// array's element type loaded after that answer, and <see cref="CannotReferenceSelf"/> may have relied on
+        /// the answer for a type that reaches the array.
+        /// </summary>
+        internal static bool RulesOutAnotherArrayType(Type t)
+        {
+            var elementType = t;
+            while (elementType.IsArray && elementType.GetElementType() is { } inner)
+            {
+                elementType = inner;
+            }
+
+            return HasNoDescendents(elementType);
         }
 
         /// <summary>
@@ -38,11 +66,6 @@ namespace Apex.Serialization.Internal.Reflection
         /// </summary>
         internal static bool HasNoDescendents(Type t)
         {
-            if (t.IsArray)
-            {
-                return t.GetElementType() is { } elementType && IsSealedOrHasNoDescendents(elementType);
-            }
-
             if (t.IsInterface || t.IsAbstract || typeof(Delegate).IsAssignableFrom(t))
             {
                 return false;
