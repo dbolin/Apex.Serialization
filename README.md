@@ -42,7 +42,7 @@ Some types aren't supported:
 - Non-generic standard collections
 - Delegates to dynamic methods, such as those `DynamicMethod` and usually `LambdaExpression.Compile` create, which have no declaring type for the reader to find them in (writing one throws `NotSupportedException`)
 - Delegates over unmanaged function pointers, such as those `Marshal.GetDelegateForFunctionPointer` creates (writing one throws `NotSupportedException`)
-- An instance of a subclass held where its base class is declared, or an array of the subclass where an array of the base class is declared, when the subclass's assembly loaded after the serializer first wrote or read the base class or a type that holds it (writing one throws `InvalidOperationException`; load such an assembly before the first write or read)
+- Instances of a subclass, and arrays of one, where the declared type is a class (or an array of it) that the serializer has taken for a class nothing derives from.  It decides that once per class for the whole process, the first time the class or a type that holds it is written, read or precompiled, from the assemblies loaded at that moment, and only for a class that's neither sealed nor abstract.  So load every assembly that defines a subclass before then (writing such a value throws `InvalidOperationException`, and reading such an array from another process's data throws `InvalidDataException`).  A non-public generic subclass that passes its own type parameters to a generic core-library base class, such as an `internal class Batch<T> : List<T>`, isn't counted when the serializer decides, whenever its assembly loaded
 
 Requires code generation capabilities
 

@@ -29,11 +29,10 @@ namespace Apex.Serialization.Internal.Reflection
         internal static bool IsSealedOrHasNoDescendents(Type t) => t.IsSealed || HasNoDescendents(t);
 
         /// <summary>
-        /// Whether a value declared as the array type <paramref name="t"/> can be an array of another type.  Every
-        /// array type is sealed, yet an array of a class is also an instance of the array type of each class and
+        /// Every array type is sealed, yet an array of a class is also an instance of the array type of each class and
         /// interface its element type converts to.  Such an array is written as declared when it is exactly
         /// <paramref name="t"/> and with its type when it isn't, whatever is known to derive from its element type,
-        /// so the code generated for an array and the bytes it writes don't depend on which assemblies are loaded.
+        /// so which of the two forms an array takes doesn't depend on which assemblies are loaded.
         /// </summary>
         internal static bool CanBeAnotherArrayType(Type t)
         {
@@ -42,9 +41,9 @@ namespace Apex.Serialization.Internal.Reflection
         }
 
         /// <summary>
-        /// Whether an array of another type is refused where the array type <paramref name="t"/> is declared.  It is
-        /// once <paramref name="t"/>'s element type has been answered as a type nothing derives from: the other
-        /// array's element type loaded after that answer, and <see cref="CannotReferenceSelf"/> may have relied on
+        /// An array of another type is refused where <paramref name="t"/> is declared when <paramref name="t"/>'s
+        /// innermost element type is taken for a type nothing derives from (<see cref="HasNoDescendents"/>, which
+        /// settles that answer here if nothing asked before): <see cref="CannotReferenceSelf"/> may have relied on
         /// the answer for a type that reaches the array.
         /// </summary>
         internal static bool RulesOutAnotherArrayType(Type t)
@@ -59,10 +58,12 @@ namespace Apex.Serialization.Internal.Reflection
         }
 
         /// <summary>
-        /// Whether a value declared as <paramref name="t"/> is always an instance of exactly <paramref name="t"/>, so
-        /// that it is written and read without its type.  The answer is given once per type, from the assemblies known
-        /// when it is first asked, and code is generated from it: a subclass in an assembly that loads later is refused
-        /// when it is written (<see cref="ThrowHelper.ThrowNotTheDeclaredType"/>).
+        /// A value declared as a class this answers true for is written and read as that class, without its type.  The
+        /// answer is given once per type, from the assemblies loaded when it is first asked, and code is generated from
+        /// it: an instance of a subclass the answer left out (one whose assembly loads later, or one
+        /// <see cref="Scan"/> doesn't count) is refused when it is written
+        /// (<see cref="ThrowHelper.ThrowNotTheDeclaredType"/>).  An array's own type is not this function's question:
+        /// see <see cref="CanBeAnotherArrayType"/>.
         /// </summary>
         internal static bool HasNoDescendents(Type t)
         {
@@ -87,35 +88,23 @@ namespace Apex.Serialization.Internal.Reflection
                 {
                     var assemblies = new HashSet<Assembly>();
                     Add(assemblies, Assembly.GetEntryAssembly());
-                    assemblies.UnionWith(AppDomain.CurrentDomain.GetAssemblies());
                     foreach (var assembly in assemblies)
                     {
                         Scan(assembly);
                     }
                 }
 
-                // A class is most often derived from in its own assembly, which may have loaded after the first scan.
-                ScanAssembliesOf(type);
+                // Assemblies load as their types are first used, so one that defines a subclass may have loaded since
+                // the last question.
+                foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Scan(assembly);
+                }
 
                 return _closedBaseTypes.Contains(type)
                     || (type.IsGenericType
                         && _genericSubclasses.TryGetValue(type.GetGenericTypeDefinition(), out var subclasses)
                         && subclasses.Any(x => CanDeriveFrom(x, type)));
-            }
-        }
-
-        private static void ScanAssembliesOf(Type type)
-        {
-            Scan(type.Assembly);
-
-            if (type.GetElementType() is { } elementType)
-            {
-                ScanAssembliesOf(elementType);
-            }
-
-            foreach (var argument in type.GenericTypeArguments)
-            {
-                ScanAssembliesOf(argument);
             }
         }
 
@@ -171,10 +160,6 @@ namespace Apex.Serialization.Internal.Reflection
             }
         }
 
-        /// <summary>
-        /// Whether <paramref name="subclass"/>, a generic class whose base class is written over its own type
-        /// parameters, can be constructed so that its base class is <paramref name="type"/>.
-        /// </summary>
         private static bool CanDeriveFrom(Type subclass, Type type)
         {
             var arguments = new Type?[subclass.GetGenericArguments().Length];
@@ -183,7 +168,6 @@ namespace Apex.Serialization.Internal.Reflection
                 return false;
             }
 
-            // A parameter the base class doesn't use can be given any type.
             if (Array.IndexOf(arguments, null) >= 0)
             {
                 return true;

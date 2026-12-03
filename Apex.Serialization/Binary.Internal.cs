@@ -61,7 +61,8 @@ namespace Apex.Serialization
         /// <summary>
         /// For a reference type the root read is shared generic code, where each static of a generic class over
         /// <typeparamref name="T"/> costs a helper call, so what it needs is cached on the instance, keyed by the type
-        /// of what is cached.
+        /// of what is cached.  The read of an array that can be another type isn't cached: it goes through
+        /// <see cref="ReadArrayInternal{T}"/>, which reads a static of <typeparamref name="T"/>.
         /// </summary>
         internal T ReadRoot<T>()
         {
@@ -280,8 +281,9 @@ namespace Apex.Serialization
         }
 
         /// <summary>
-        /// Generated code calls this for each nested object of a type it doesn't inline, and inlined there the statics of
-        /// <typeparamref name="T"/> resolve when the JIT compiles it rather than through a helper call per object.
+        /// Generated code calls this, or <see cref="ReadArrayInternal{T}"/> for an array that can be another type, for
+        /// each nested object of a type it doesn't inline, and inlined there the statics of <typeparamref name="T"/>
+        /// resolve when the JIT compiles it rather than through a helper call per object.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal T ReadSealedInternal<T>(bool useSerializedVersionId)
@@ -313,9 +315,6 @@ namespace Apex.Serialization
         /// </summary>
         private const byte ArrayOfAnotherTypeFlag = 2;
 
-        /// <summary>
-        /// The type comes from the data, so it is checked against the declared type before an object of it is read.
-        /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal object ReadArrayOfAnotherType(byte flag, Type declaredType)
         {
@@ -326,7 +325,7 @@ namespace Apex.Serialization
 
             if (StaticTypeInfo.RulesOutAnotherArrayType(declaredType))
             {
-                ThrowHelper.ThrowArrayOfALaterLoadedTypeInData(declaredType);
+                ThrowHelper.ThrowNotTheDeclaredArrayTypeInData(declaredType);
             }
 
             EnsureSufficientStack();
@@ -1026,7 +1025,7 @@ namespace Apex.Serialization
         {
             if (StaticTypeInfo.RulesOutAnotherArrayType(declaredType))
             {
-                ThrowHelper.ThrowArrayOfALaterLoadedType(declaredType, value);
+                ThrowHelper.ThrowNotTheDeclaredArrayType(declaredType, value);
             }
 
             _stream.ReserveSize(1);
@@ -1061,7 +1060,7 @@ namespace Apex.Serialization
             {
                 CheckTypes(value!);
 
-                method = DynamicCode<TStream, Binary<TStream, TSettingGen>>.GenerateWriteMethod<WriteMethods<T, TStream, TSettingGen>.WriteSealed>(value!.GetType(), Settings, false, false);
+                method = DynamicCode<TStream, Binary<TStream, TSettingGen>>.GenerateWriteMethod<WriteMethods<T, TStream, TSettingGen>.WriteSealed>(typeof(T), Settings, false, false);
             }
 
             method(value, ref _stream, this);

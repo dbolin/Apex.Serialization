@@ -59,28 +59,32 @@ namespace Apex.Serialization.Internal
             throw new NotSupportedException($"Can't write a delegate to the dynamic method {method.Name}: it has no declaring type for the reader to find it in");
         }
 
+        private const string HowSubclassesAreCounted =
+            " The serializer decides that from the assemblies loaded when it first writes, reads or precompiles the class or a type that holds it, so load the assembly that defines the subclass before then."
+            + " It also doesn't count a non-public generic subclass that passes its own type parameters to a generic core-library base class: make such a subclass public, or declare the member as an interface or an abstract class (or an array of one).";
+
         [DoesNotReturn]
         internal static void ThrowNotTheDeclaredType(Type declaredType, object value)
         {
             throw new InvalidOperationException(
-                $"An object of type {value.GetType().FullName} can't be written where {declaredType.FullName} is declared, because {declaredType.FullName} is already written and read as a type nothing derives from."
-                + " Load the assembly that defines the subclass before the serializer first writes or reads the declared type.");
+                $"An object of type {value.GetType().FullName} can't be written where {declaredType.FullName} is declared, because {declaredType.FullName} is taken for a class nothing derives from."
+                + HowSubclassesAreCounted);
         }
 
         [DoesNotReturn]
-        internal static void ThrowArrayOfALaterLoadedType(Type declaredType, object value)
+        internal static void ThrowNotTheDeclaredArrayType(Type declaredType, object value)
         {
             throw new InvalidOperationException(
-                $"An array of type {value.GetType().FullName} can't be written where {declaredType.FullName} is declared, because the declared element type is already taken for a type nothing derives from."
-                + " Load the assembly that defines the subclass before the serializer first writes or reads the declared element type or a type that holds it.");
+                $"An array of type {value.GetType().FullName} can't be written where {declaredType.FullName} is declared, because the declared element type is taken for a class nothing derives from."
+                + HowSubclassesAreCounted);
         }
 
         [DoesNotReturn]
-        internal static void ThrowArrayOfALaterLoadedTypeInData(Type declaredType)
+        internal static void ThrowNotTheDeclaredArrayTypeInData(Type declaredType)
         {
             throw new InvalidDataException(
-                $"The serialized data holds an array of another type where {declaredType.FullName} is declared, but the declared element type is already taken for a type nothing derives from."
-                + " Load the assembly that defines the subclass before the serializer first writes or reads the declared element type or a type that holds it.");
+                $"The serialized data holds an array of another type where {declaredType.FullName} is declared, but the declared element type is taken for a class nothing derives from."
+                + HowSubclassesAreCounted);
         }
 
         [DoesNotReturn]
