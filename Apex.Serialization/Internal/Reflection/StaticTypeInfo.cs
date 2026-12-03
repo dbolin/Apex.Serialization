@@ -158,6 +158,11 @@ namespace Apex.Serialization.Internal.Reflection
             }
         }
 
+        /// <summary>
+        /// Has to answer false whenever it can't tell: in graph mode the reader builds such an object through a
+        /// constructor only after reading everything the object holds, and a reference back to the object that isn't
+        /// built yet reads as null.
+        /// </summary>
         internal static bool CannotReferenceSelf(Type type, ImmutableSettings settings)
         {
             var testedTypes = new HashSet<Type>();
@@ -171,54 +176,56 @@ namespace Apex.Serialization.Internal.Reflection
                 return true;
             }
 
+            // A write Action can write any object, whatever fields its type declares.
+            if (settings.HasCustomSerializer(currentType))
+            {
+                return false;
+            }
+
             if (currentType.IsArray)
             {
                 var elementType = currentType.GetElementType();
-                if (elementType == null)
-                {
-                    // should never happen, but return false since this is unknown behavior
-                    return false;
-                }
-                if (!HasNoDescendents(elementType))
-                {
-                    return false;
-                }
-                return CannotReference(originalType, elementType, testedTypes, settings);
+                // should never happen, but return false since this is unknown behavior
+                return elementType != null && CannotHold(originalType, elementType, testedTypes, settings);
             }
 
-            var fields = TypeFields.GetOrderedFields(currentType, settings);
-
-            foreach (var field in fields)
+            foreach (var field in FieldsOfHierarchy(currentType, settings))
             {
-                if (TypeFields.HasPrimitiveShape(field.FieldType))
-                {
-                    continue;
-                }
-
-                var fieldType = field.FieldType;
-
-                if (fieldType == typeof(string))
-                {
-                    continue;
-                }
-
-                if (!HasNoDescendents(fieldType))
-                {
-                    return false;
-                }
-
-                if (fieldType.IsAssignableFrom(originalType))
-                {
-                    return false;
-                }
-
-                if (!CannotReference(originalType, fieldType, testedTypes, settings))
+                if (!CannotHold(originalType, field.FieldType, testedTypes, settings))
                 {
                     return false;
                 }
             }
 
             return true;
+        }
+
+        private static bool CannotHold(Type originalType, Type heldType, HashSet<Type> testedTypes, ImmutableSettings settings)
+        {
+            if (TypeFields.IsPrimitive(heldType, settings) || heldType == typeof(string))
+            {
+                return true;
+            }
+
+            return HasNoDescendents(heldType)
+                && !heldType.IsAssignableFrom(originalType)
+                && CannotReference(originalType, heldType, testedTypes, settings);
+        }
+
+        private static List<FieldInfo> FieldsOfHierarchy(Type type, ImmutableSettings settings)
+        {
+            if (settings.FlattenClassHierarchy)
+            {
+                return TypeFields.GetOrderedFields(type, settings);
+            }
+
+            var fields = new List<FieldInfo>();
+            for (var current = type; current != null; current = current.BaseType)
+            {
+                fields.AddRange(TypeFields.GetOrderedFields(current, settings));
+            }
+
+            return fields;
         }
     }
 }

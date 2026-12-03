@@ -1070,41 +1070,19 @@ namespace Apex.Serialization.Internal
                 else
                 {
                     readStatements.AddRange(fields.Select(x => GetReadFieldExpression(x, result, stream, output, settings, localVariables, visitedTypes, depth + 1)));
-
-                    if(!settings.FlattenClassHierarchy && !type.IsValueType)
-                    {
-                        var baseType = type.BaseType;
-                        while(baseType != null && baseType != typeof(object))
-                        {
-                            if(TypeFields.GetOrderedFields(baseType, settings).Count == 0)
-                            {
-                                baseType = baseType.BaseType;
-                                continue;
-                            }
-
-                            if (settings.UseSerializedVersionId)
-                            {
-                                var checkSerializedIdMethod = CheckSerializedVersionUniqueIdMethod.MakeGenericMethod(baseType);
-                                readStatements.Add(Expression.Call(output, checkSerializedIdMethod));
-                            }
-
-                            var readMethod = typeof(WriteMethods<,,>.WriteSealed).MakeGenericType(baseType, typeof(TStream), settings.GetGeneratedType());
-                            var generateReadMethod = typeof(DynamicCode<,>)
-                                .MakeGenericType(typeof(TStream), typeof(TBinary))
-                                .GetMethod("GenerateReadMethod", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
-                                .MakeGenericMethod(readMethod);
-                            var method = Expression.Call(generateReadMethod, Expression.Constant(baseType), Expression.Constant(settings), Expression.Constant(false), Expression.Constant(true));
-                            readStatements.Add(Expression.Invoke(method, result, stream, output));
-                            PregenerateBaseDelegates(generateReadMethod, readMethod, baseType, settings);
-                            baseType = baseType.BaseType;
-                        }
-                    }
                 }
 
                 if (type.IsValueType)
                 {
                     readStatements.AddRange(ReadUnfieldedData(type, output, result));
                 }
+            }
+
+            // The write side writes the base classes after the class's own fields however the reader will create the
+            // object, so one built through a constructor reads them as well.
+            if (specialExpression == null && !settings.FlattenClassHierarchy && !type.IsValueType)
+            {
+                readStatements.AddRange(ReadBaseClasses(type, settings, stream, output, result));
             }
 
             if (settings.SupportSerializationHooks)
@@ -1128,6 +1106,39 @@ namespace Apex.Serialization.Internal
             if(skipReadLabel != null)
             {
                 readStatements.Add(Expression.Label(skipReadLabel));
+            }
+
+            return readStatements;
+        }
+
+        private static List<Expression> ReadBaseClasses(Type type, ImmutableSettings settings, ParameterExpression stream,
+            ParameterExpression output, Expression result)
+        {
+            var readStatements = new List<Expression>();
+            var baseType = type.BaseType;
+            while(baseType != null && baseType != typeof(object))
+            {
+                if(TypeFields.GetOrderedFields(baseType, settings).Count == 0)
+                {
+                    baseType = baseType.BaseType;
+                    continue;
+                }
+
+                if (settings.UseSerializedVersionId)
+                {
+                    var checkSerializedIdMethod = CheckSerializedVersionUniqueIdMethod.MakeGenericMethod(baseType);
+                    readStatements.Add(Expression.Call(output, checkSerializedIdMethod));
+                }
+
+                var readMethod = typeof(WriteMethods<,,>.WriteSealed).MakeGenericType(baseType, typeof(TStream), settings.GetGeneratedType());
+                var generateReadMethod = typeof(DynamicCode<,>)
+                    .MakeGenericType(typeof(TStream), typeof(TBinary))
+                    .GetMethod("GenerateReadMethod", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
+                    .MakeGenericMethod(readMethod);
+                var method = Expression.Call(generateReadMethod, Expression.Constant(baseType), Expression.Constant(settings), Expression.Constant(false), Expression.Constant(true));
+                readStatements.Add(Expression.Invoke(method, result, stream, output));
+                PregenerateBaseDelegates(generateReadMethod, readMethod, baseType, settings);
+                baseType = baseType.BaseType;
             }
 
             return readStatements;

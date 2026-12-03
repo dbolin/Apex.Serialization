@@ -344,6 +344,11 @@ namespace Apex.Serialization
             return throughGenericDefinition || registeredType == type;
         }
 
+        internal bool HasCustomSerializer(Type type)
+        {
+            return SupportSerializationHooks && CustomActionSerializers.Keys.Any(x => MatchesRegistration(x, type, out _));
+        }
+
         internal bool IsCustomSerializedValue(Type type)
         {
             return HasCustomValueTypeSerializers

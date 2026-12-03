@@ -179,7 +179,7 @@ namespace Apex.Serialization.Internal.Reflection
                         return null;
                     }
 
-                    return result.OrderBy(x => x.paramIndex).Select(x => fields.FindIndex(f => f.Name == x.fieldDef.Name)).ToList();
+                    return result.OrderBy(x => x.paramIndex).Select(x => fields.FindIndex(f => IsField(f, x.fieldDef))).ToList();
                 }
 
                 if (instruction.OpCode.Code == Code.Nop)
@@ -259,7 +259,7 @@ namespace Apex.Serialization.Internal.Reflection
                     var fieldDef = instruction.Operand is FieldReference fieldRef
                         ? fieldRef.Resolve()
                         : (FieldDefinition)instruction.Operand;
-                    var field = fields.SingleOrDefault(x => x.Name == fieldDef.Name);
+                    var field = fields.SingleOrDefault(x => IsField(x, fieldDef));
                     if (field == null)
                     {
                         return null;
@@ -314,7 +314,7 @@ namespace Apex.Serialization.Internal.Reflection
                         var fieldDef = stFld.Operand is FieldReference fieldRef
                             ? fieldRef.Resolve()
                             : (FieldDefinition)stFld.Operand;
-                        var field = fields.SingleOrDefault(x => x.Name == fieldDef.Name);
+                        var field = fields.SingleOrDefault(x => IsField(x, fieldDef));
                         if (field == null)
                         {
                             return null;
@@ -349,8 +349,20 @@ namespace Apex.Serialization.Internal.Reflection
             return null;
         }
 
-        private static bool TypesMatch(TypeDefinition t1, Type t2)
+        private static bool IsField(FieldInfo field, FieldDefinition definition)
         {
+            return field.MetadataToken == definition.MetadataToken.ToInt32()
+                && field.Module.ModuleVersionId == definition.Module.Mvid;
+        }
+
+        private static bool TypesMatch(TypeDefinition? t1, Type t2)
+        {
+            // Cecil resolves a pointer to a generic parameter, or an array of one, to nothing.
+            if (t1 == null)
+            {
+                return false;
+            }
+
             if(t1.Module.Assembly.FullName != t2.Assembly.FullName)
             {
                 return false;
@@ -374,7 +386,7 @@ namespace Apex.Serialization.Internal.Reflection
             return t1.Namespace == t2.Namespace;
         }
 
-        private static TypeDefinition GetResolvedParameter(TypeReference typeRef, TypeReference parameterType)
+        private static TypeDefinition? GetResolvedParameter(TypeReference typeRef, TypeReference parameterType)
         {
             if(parameterType.IsGenericParameter)
             {
