@@ -137,6 +137,8 @@ In order for custom serialization to be used, the SupportSerializationHooks prop
 
 A registration applies to every value of the matching type, including a value type that would otherwise be written as one copy of its memory (a struct holding such a value is then written field by field, and an `[InlineArray]` element by element), and `Nullable<T>` or `Nullable<>` can be registered as well.  It doesn't apply to bool, char, byte, sbyte, short, ushort, int, uint, long, ulong, float, double, decimal, IntPtr, UIntPtr, Guid, enums, strings, delegates or Type objects.
 
+A class with a custom serializer is written only by its write Action and read only by its read Action, whatever constructors and fields it has.  The read Action gets the object a custom instantiator returns when one is registered for the class.  Otherwise it gets an object with every field at its default (no constructor or field initializer has set anything), so it has to set each field it needs.
+
 A value type's read Action gets a copy it can't fill in, so register a custom instantiator with `Settings.RegisterCustomInstantiator<CustomType>(readFunc)` to produce the value.  The instantiator runs first and may read object references in graph mode (unless it's read from inside a class's instantiator).  The read Action still runs after it, so between them they must read exactly what the write Action wrote, or the rest of the stream is read out of step.  Without an instantiator the value reads back as its default.
 
 Both the write Action and read Action will be called with an instance of the type being serialized/deserialized and a BinaryWriter/BinaryReader interface which exposes these methods:
@@ -170,7 +172,7 @@ settings.RegisterCustomSerializer<ItemStore>(
     });
 ```
 
-Here `Items` is a `Span<Item>` over memory the store allocated.  A type with a custom serializer is written only by its write Action, so `ItemStore` can hold a pointer to that memory, which the serializer would otherwise refuse.  If the read fails, in this Action or later in the same `Read`, the store is never returned, so it needs a finalizer to free what it allocated.  The example trusts its count.  When the data comes from another process, Limitations says to treat a count like this one as a hint: read the run in several `ReadValues` calls and grow the store as the values arrive, instead of allocating the count up front.
+Here `Items` is a `Span<Item>` over memory the store allocated.  Only its Actions write and read `ItemStore`, so it can hold a pointer to that memory, which the serializer would otherwise refuse.  If the read fails, in this Action or later in the same `Read`, the store is never returned, so it needs a finalizer to free what it allocated.  The example trusts its count.  When the data comes from another process, Limitations says to treat a count like this one as a hint: read the run in several `ReadValues` calls and grow the store as the values arrive, instead of allocating the count up front.
 
 #### Tips for best performance
 

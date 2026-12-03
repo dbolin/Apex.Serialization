@@ -892,6 +892,7 @@ namespace Apex.Serialization.Internal
             // write fields for normal types, some things are special like collections
             // if readMetadata is true, the statements to handle null/existing ref have already been generated, so skip them in this method if necessary
             var specialExpression = HandleSpecialRead(type, output, result, stream, fields, settings, localVariables, visitedTypes, depth, !readMetadata, out var created);
+            var customRead = created ? null : specialExpression;
 
             if(specialExpression == null)
             {
@@ -932,7 +933,11 @@ namespace Apex.Serialization.Internal
                     }
                     else
                     {
-                        var useConstructorDeserialization = ShouldCheckForSpecificConstructor(type, settings) ? Cil.FindSpecificDeserializationConstructor(type, fields) : null;
+                        // A custom write Action wrote this type's bytes, so the stream doesn't hold the fields a
+                        // constructor would be given: the object is created empty for the read Action to fill.
+                        var useConstructorDeserialization = customRead == null && ShouldCheckForSpecificConstructor(type, settings)
+                            ? Cil.FindSpecificDeserializationConstructor(type, fields)
+                            : null;
                         if (useConstructorDeserialization.HasValue)
                         {
                             specificConstructorDeserialization = true;
@@ -1012,9 +1017,9 @@ namespace Apex.Serialization.Internal
                 }
             }
 
-            if (specialExpression != null && !created)
+            if (customRead != null)
             {
-                readStatements.Add(specialExpression);
+                readStatements.Add(customRead);
             }
             else if (specialExpression == null && !specificConstructorDeserialization)
             {
