@@ -60,8 +60,9 @@ namespace Apex.Serialization.Internal
         }
 
         private const string HowSubclassesAreCounted =
-            " The serializer decides that from the assemblies loaded when it first writes, reads or precompiles the class or a type that holds it, so load the assembly that defines the subclass before then."
-            + " It also doesn't count a non-public generic subclass that passes its own type parameters to a generic core-library base class: make such a subclass public, or declare the member as an interface or an abstract class (or an array of one).";
+            " The serializer decides that from the assemblies loaded when it first needs to know, which can be as early as the first write, read or Precompile of a type that holds the class, so load the assembly that defines the subclass before then."
+            + " It also doesn't count a non-public generic subclass that passes its own type parameters to a generic base class from the core library (System.Private.CoreLib, where List<T> is): make such a subclass, and every class it is nested in, public."
+            + " Declaring the member as an interface or an abstract class (or an array of one) avoids the refusal in either case.";
 
         private static string WhatIsTakenForAClassNothingDerivesFrom(Type declaredType)
         {
@@ -69,7 +70,7 @@ namespace Apex.Serialization.Internal
         }
 
         [DoesNotReturn]
-        internal static void ThrowNotTheDeclaredType(Type declaredType, object value)
+        internal static void ThrowSubclassNotCounted(Type declaredType, object value)
         {
             throw new InvalidOperationException(
                 $"{(declaredType.IsArray ? "An array" : "An object")} of type {value.GetType().FullName} can't be written where {declaredType.FullName} is declared in graph mode, because {WhatIsTakenForAClassNothingDerivesFrom(declaredType)} is taken for a class nothing derives from."
@@ -77,10 +78,10 @@ namespace Apex.Serialization.Internal
         }
 
         [DoesNotReturn]
-        internal static void ThrowNotTheDeclaredTypeInData(Type declaredType, Type type)
+        internal static void ThrowSubclassNotCountedInData(Type declaredType, Type type)
         {
             throw new InvalidDataException(
-                $"The serialized data holds {(declaredType.IsArray ? "an array" : "an object")} of type {type.FullName} where {declaredType.FullName} is declared, but {WhatIsTakenForAClassNothingDerivesFrom(declaredType)} is taken for a class nothing derives from."
+                $"The serialized data holds {(declaredType.IsArray ? "an array" : "an object")} of type {type.FullName} where {declaredType.FullName} is declared, which graph mode refuses because {WhatIsTakenForAClassNothingDerivesFrom(declaredType)} is taken for a class nothing derives from."
                 + HowSubclassesAreCounted);
         }
 
@@ -91,7 +92,7 @@ namespace Apex.Serialization.Internal
         }
 
         [DoesNotReturn]
-        internal static void ThrowNotOfTheDeclaredType(Type type, Type declaredType)
+        internal static void ThrowNotAssignableToTheDeclaredType(Type type, Type declaredType)
         {
             throw new InvalidDataException($"The serialized data holds an object of type {type.FullName} where {declaredType.FullName} is declared, which it can't be held as");
         }

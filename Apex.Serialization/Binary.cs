@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Apex.Serialization.Extensions;
 using Apex.Serialization.Internal;
 using Apex.Serialization.Internal.Reflection;
@@ -69,9 +70,42 @@ namespace Apex.Serialization
         private Type? _lastReadType;
         private ReadObject? _lastReadMethod;
 
-        private Type? _lastDeclaredTypeWrittenAsAnother;
-        private Type? _lastDeclaredTypeReadAsAnother;
-        private Type? _lastOtherTypeRead;
+        /// <summary>
+        /// A value of another type than its declared one is checked against the declared type before it is written or
+        /// read, and the result holds for good, so each pair is checked once.  A few recent pairs are kept with their
+        /// method (a few classes in turn, or one class under a few declared classes in turn, stay in them), and
+        /// behind them each value type keeps the declared type it was last admitted under, in the lookup a value type
+        /// that changes from one value to the next makes for its method anyway.
+        /// </summary>
+        private RecentUses<WriteObject> _recentWritesOfAnotherType;
+        private uint _writesOfAnotherTypeNotAmongTheRecent;
+        private RecentUses<ReadObject> _recentReadsOfAnotherType;
+        private uint _readsOfAnotherTypeNotAmongTheRecent;
+        private readonly DictionarySlim<Type, AdmittedUse<WriteObject>> _writesOfAnotherType = new DictionarySlim<Type, AdmittedUse<WriteObject>>();
+        private readonly DictionarySlim<Type, AdmittedUse<ReadObject>> _readsOfAnotherType = new DictionarySlim<Type, AdmittedUse<ReadObject>>();
+
+        private const int RecentUsesKept = 4;
+
+        /// <summary>
+        /// Replacing a recent use costs more than the lookup behind them does, so replacing one each time a pair isn't
+        /// among them makes more pairs in turn than are kept slower than keeping none.
+        /// </summary>
+        private const int MissesPerRecentUseReplaced = 8;
+
+        [InlineArray(RecentUsesKept)]
+        private struct RecentUses<TMethod>
+            where TMethod : class
+        {
+            private AdmittedUse<TMethod> _first;
+        }
+
+        private struct AdmittedUse<TMethod>
+            where TMethod : class
+        {
+            internal Type? Type;
+            internal Type? DeclaredType;
+            internal TMethod? Method;
+        }
 
         private Type? _lastRefType;
         private int _lastRefIndex;
@@ -261,11 +295,7 @@ namespace Apex.Serialization
                 }
             }
 
-            // Not IsSealed alone: the write/read paths dispatch through the sealed variant for an
-            // instance that is exactly an unsealed class too (Delegate- and Type-derived types excepted —
-            // they stay polymorphic), so gating on IsSealed would leave unsealed classes compiling their
-            // sealed variants on first use. Value types are covered because they are always IsSealed.
-            if(StaticTypeInfo.IsWrittenAsDeclaredWhenExact(type))
+            if(StaticTypeInfo.HasAnAsDeclaredVariant(type))
             {
                 typeof(Binary<TStream, TSettingGen>).GetMethods().Single(x => x.IsGenericMethod && x.Name == "Precompile")
                     .MakeGenericMethod(type).Invoke(this, Array.Empty<object>());

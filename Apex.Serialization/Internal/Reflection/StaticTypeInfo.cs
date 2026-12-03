@@ -9,7 +9,7 @@ namespace Apex.Serialization.Internal.Reflection
 {
     internal static class StaticTypeInfo<T>
     {
-        internal static readonly ReferenceForm Form = StaticTypeInfo.FormOf(typeof(T), atAnEntryPoint: true);
+        internal static readonly ReferenceForm FormAtAnEntryPoint = StaticTypeInfo.FormOf(typeof(T), atAnEntryPoint: true);
         internal static bool IsNullable = typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(Nullable<>);
     }
 
@@ -54,7 +54,7 @@ namespace Apex.Serialization.Internal.Reflection
                 : ReferenceForm.AsDeclaredOrWithItsType;
         }
 
-        internal static bool IsWrittenAsDeclaredWhenExact(Type t) => t.IsSealed || FormOf(t) == ReferenceForm.AsDeclaredOrWithItsType;
+        internal static bool HasAnAsDeclaredVariant(Type t) => FormOf(t, atAnEntryPoint: true) != ReferenceForm.WithItsType;
 
         /// <summary>
         /// Every array type is sealed, yet an array of a class is also an instance of the array type of each class and
@@ -78,7 +78,9 @@ namespace Apex.Serialization.Internal.Reflection
         /// In graph mode a value of another type is refused where <paramref name="t"/> is declared when
         /// <paramref name="t"/>, or for an array its innermost element type, is taken for a class nothing derives from
         /// (<see cref="HasNoDescendents"/>, which settles that answer here if nothing asked before):
-        /// <see cref="CannotReferenceSelf"/> may have relied on the answer for a type that reaches the value.
+        /// <see cref="CannotReferenceSelf"/> may have relied on the answer for a type that reaches the value.  The
+        /// answer is settled here and not only read, so that a subclass the scan doesn't count is refused by the
+        /// process that writes it and not by a later one that reads it.
         /// </summary>
         internal static bool RulesOutAnotherType(Type t)
         {
@@ -164,8 +166,8 @@ namespace Apex.Serialization.Internal.Reflection
 
                 var definition = baseType.GetGenericTypeDefinition();
 
-                // System.Private.Xml keeps a List<T> subclass to itself.  Counting such a class would put a type
-                // reference on every List<T> written, and an instance of one is refused when it is written.
+                // System.Private.Xml keeps a List<T> subclass to itself.  Counting such a class would stop every holder
+                // of a List<T> that has no empty constructor from being built through its constructor in graph mode.
                 if (definition.Assembly == typeof(object).Assembly && type.Assembly != definition.Assembly && !type.IsVisible)
                 {
                     continue;

@@ -107,7 +107,7 @@ namespace Apex.Serialization.Internal
 
             var shouldWriteTypeInfo = typeof(Delegate).IsAssignableFrom(elementType) || typeof(Type).IsAssignableFrom(elementType);
 
-            var inPlace = !isSimpleWrite && StaticTypeInfo.IsWrittenAsDeclaredWhenExact(elementType)
+            var inPlace = !isSimpleWrite && StaticTypeInfo.HasAnAsDeclaredVariant(elementType)
                 ? GeneratedInPlace(elementType, () => Expression.Block(GetWriteStatementsForType(elementType, settings, stream, output,
                     accessExpression, shouldWriteTypeInfo, accessExpression,
                     visitedTypes, depth, true)))
@@ -282,7 +282,7 @@ namespace Apex.Serialization.Internal
             var readValue = ReadValue(stream, output, settings, elementType, localVariables, visitedTypes, depth, out var isSimpleRead);
 
             var variablesInPlace = new List<ParameterExpression>();
-            var inPlace = !isSimpleRead && StaticTypeInfo.IsWrittenAsDeclaredWhenExact(elementType)
+            var inPlace = !isSimpleRead && StaticTypeInfo.HasAnAsDeclaredVariant(elementType)
                 && !typeof(Type).IsAssignableFrom(elementType)
                 && !typeof(Delegate).IsAssignableFrom(elementType)
                 ? GeneratedInPlace(elementType, () =>
@@ -308,7 +308,7 @@ namespace Apex.Serialization.Internal
 
                 if (!elementType.IsValueType)
                 {
-                    var nextElement = Expression.Continue(continueLabels[continueLabels.Count - 1]);
+                    var nextElement = Expression.Continue(continueLabels[0]);
                     var readFlag = ReadReferenceFlag(stream, output, elementType, accessExpression, nextElement);
                     if (settings.SerializationMode == Mode.Graph)
                     {

@@ -16,8 +16,8 @@ namespace Apex.Serialization
         /// <summary>
         /// Generates the serialization code for <paramref name="type"/> ahead of its first write/read: the
         /// delegates used when type information accompanies the value, plus the leaner variants used when
-        /// the runtime can prove the concrete type (sealed, a value type, or no descendents currently
-        /// loaded).  Building them also compiles, best-effort, the base-class-chain code the type's writers
+        /// the value is exactly its declared type (a sealed class, a value type, or an instance of exactly
+        /// a class that's neither sealed nor abstract, other than <see cref="object"/>).  Building them also compiles, best-effort, the base-class-chain code the type's writers
         /// and readers depend on (not applicable when the settings flatten class hierarchies).  Results are
         /// cached process-wide per settings, so one call covers every serializer instance built from the
         /// same settings; repeated calls are cheap cache hits.
@@ -26,8 +26,9 @@ namespace Apex.Serialization
 
         /// <summary>
         /// Generates the write/read delegates used when <typeparamref name="T"/> is written or read
-        /// directly, or as a field whose declared type is <typeparamref name="T"/>, and the runtime can
-        /// prove the concrete type (sealed, a value type, or no descendents currently loaded).  Prefer
+        /// directly, or as a field whose declared type is <typeparamref name="T"/>, and the value is
+        /// exactly <typeparamref name="T"/> (a sealed class, a value type, or an instance of exactly a class
+        /// that's neither sealed nor abstract, other than <see cref="object"/>).  Prefer
         /// <see cref="Precompile(Type)"/> for whole-type warm-up; it includes this when applicable.
         /// Results are cached process-wide per settings.
         /// </summary>

@@ -22,7 +22,7 @@ namespace Apex.Serialization
                 return;
             }
 
-            switch (StaticTypeInfo<T>.Form)
+            switch (StaticTypeInfo<T>.FormAtAnEntryPoint)
             {
                 case ReferenceForm.AsDeclared:
                     WriteSealedInternal(value, Settings.UseSerializedVersionId);
@@ -49,7 +49,7 @@ namespace Apex.Serialization
                 return ReadValueInternal<T>(Settings.UseSerializedVersionId);
             }
 
-            return StaticTypeInfo<T>.Form switch
+            return StaticTypeInfo<T>.FormAtAnEntryPoint switch
             {
                 ReferenceForm.AsDeclared => ReadSealedInternal<T>(Settings.UseSerializedVersionId),
                 ReferenceForm.AsDeclaredOrWithItsType => ReadExactOrWithItsTypeInternal<T>(Settings.UseSerializedVersionId),
@@ -97,7 +97,7 @@ namespace Apex.Serialization
                     return result;
                 }
 
-                var form = StaticTypeInfo<T>.Form;
+                var form = StaticTypeInfo<T>.FormAtAnEntryPoint;
                 _rootCanBeAnotherType = form == ReferenceForm.AsDeclaredOrWithItsType;
                 _rootRead = form switch
                 {
@@ -330,34 +330,50 @@ namespace Apex.Serialization
             }
 
             var type = ReadTypeRef(Settings.UseSerializedVersionId);
-            if (!ReferenceEquals(type, _lastOtherTypeRead) || !ReferenceEquals(declaredType, _lastDeclaredTypeReadAsAnother))
+            for (var i = 0; i < RecentUsesKept; ++i)
+            {
+                ref var recent = ref _recentReadsOfAnotherType[i];
+                if (ReferenceEquals(type, recent.Type) && ReferenceEquals(declaredType, recent.DeclaredType) && recent.Method is { } recentMethod)
+                {
+                    return recentMethod(ref _stream, this);
+                }
+            }
+
+            ref var read = ref _readsOfAnotherType.GetOrAddValueRef(type);
+            if (!ReferenceEquals(read.DeclaredType, declaredType))
             {
                 if (!declaredType.IsAssignableFrom(type))
                 {
-                    ThrowHelper.ThrowNotOfTheDeclaredType(type, declaredType);
+                    ThrowHelper.ThrowNotAssignableToTheDeclaredType(type, declaredType);
                 }
 
                 if (Settings.SerializationMode == Mode.Graph && StaticTypeInfo.RulesOutAnotherType(declaredType))
                 {
-                    ThrowHelper.ThrowNotTheDeclaredTypeInData(declaredType, type);
+                    ThrowHelper.ThrowSubclassNotCountedInData(declaredType, type);
                 }
 
-                _lastOtherTypeRead = type;
-                _lastDeclaredTypeReadAsAnother = declaredType;
+                read.DeclaredType = declaredType;
             }
 
-            if (_lastReadType == type)
+            var method = read.Method ??= VirtualReadMethod(type);
+
+            var misses = ++_readsOfAnotherTypeNotAmongTheRecent;
+            if (misses % MissesPerRecentUseReplaced == 0)
             {
-                return _lastReadMethod!(ref _stream, this);
+                ref var replaced = ref _recentReadsOfAnotherType[(int)(misses / MissesPerRecentUseReplaced % RecentUsesKept)];
+                replaced.Type = type;
+                replaced.DeclaredType = declaredType;
+                replaced.Method = method;
             }
-
-            ref var method = ref VirtualReadMethods.GetOrAddValueRef(type);
-            method ??= GenerateObjectRead(type);
-
-            _lastReadType = type;
-            _lastReadMethod = method;
 
             return method(ref _stream, this);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private ReadObject VirtualReadMethod(Type type)
+        {
+            ref var method = ref VirtualReadMethods.GetOrAddValueRef(type);
+            return method ??= GenerateObjectRead(type);
         }
 
         private void DisallowReadingObjectReference()
@@ -1032,33 +1048,53 @@ namespace Apex.Serialization
 
         internal void WriteAnotherType(object value, Type declaredType)
         {
-            if (!ReferenceEquals(declaredType, _lastDeclaredTypeWrittenAsAnother))
+            var type = value.GetType();
+            WriteObject? method = null;
+            for (var i = 0; i < RecentUsesKept; ++i)
             {
-                if (Settings.SerializationMode == Mode.Graph && StaticTypeInfo.RulesOutAnotherType(declaredType))
+                ref var recent = ref _recentWritesOfAnotherType[i];
+                if (ReferenceEquals(type, recent.Type) && ReferenceEquals(declaredType, recent.DeclaredType) && recent.Method is { } recentMethod)
                 {
-                    ThrowHelper.ThrowNotTheDeclaredType(declaredType, value);
+                    method = recentMethod;
+                    break;
+                }
+            }
+
+            if (method == null)
+            {
+                ref var write = ref _writesOfAnotherType.GetOrAddValueRef(type);
+                if (!ReferenceEquals(write.DeclaredType, declaredType))
+                {
+                    if (Settings.SerializationMode == Mode.Graph && StaticTypeInfo.RulesOutAnotherType(declaredType))
+                    {
+                        ThrowHelper.ThrowSubclassNotCounted(declaredType, value);
+                    }
+
+                    write.DeclaredType = declaredType;
                 }
 
-                _lastDeclaredTypeWrittenAsAnother = declaredType;
+                method = write.Method ??= VirtualWriteMethod(type);
+
+                var misses = ++_writesOfAnotherTypeNotAmongTheRecent;
+                if (misses % MissesPerRecentUseReplaced == 0)
+                {
+                    ref var replaced = ref _recentWritesOfAnotherType[(int)(misses / MissesPerRecentUseReplaced % RecentUsesKept)];
+                    replaced.Type = type;
+                    replaced.DeclaredType = declaredType;
+                    replaced.Method = method;
+                }
             }
 
             _stream.ReserveSize(1);
             _stream.Write(AnotherTypeFlag);
-
-            var type = value.GetType();
-            if (_lastWriteType == type)
-            {
-                _lastWriteMethod!(value, ref _stream, this);
-                return;
-            }
-
-            ref var method = ref VirtualWriteMethods.GetOrAddValueRef(type);
-            method ??= DynamicCode<TStream, Binary<TStream, TSettingGen>>.GenerateWriteMethod<WriteObject>(type, Settings, true, false);
-
-            _lastWriteType = type;
-            _lastWriteMethod = method;
-
             method(value, ref _stream, this);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private WriteObject VirtualWriteMethod(Type type)
+        {
+            ref var method = ref VirtualWriteMethods.GetOrAddValueRef(type);
+            return method ??= DynamicCode<TStream, Binary<TStream, TSettingGen>>.GenerateWriteMethod<WriteObject>(type, Settings, true, false);
         }
 
         internal void WriteSealedInternal<T>(T value, bool useSerializedVersionId)

@@ -11,8 +11,7 @@ using Xunit;
 namespace Apex.Serialization.Tests
 {
     /// <summary>
-    /// Two processes that share a class, where only one has loaded an assembly with a subclass of it, read each other's
-    /// data.  Each process is stood in for by an <see cref="AssemblyLoadContext"/> that loads its own copy of the
+    /// Each process is stood in for by an <see cref="AssemblyLoadContext"/> that loads its own copy of the
     /// serializer and of the assembly declaring the class, so it has to itself what a process has to itself: the
     /// serializer's static state (what it has asked about each type, the code it generated) and the types it works
     /// with.  The serializer looks for subclasses among the assemblies loaded in the whole process, but the other
@@ -42,6 +41,13 @@ namespace Apex.Serialization.Tests
             }
 
             public Type Declared(string name) => _declaring.GetType(name, true) ?? throw new TypeLoadException(name);
+
+            public bool TakesTheSharedClassForOneNothingDerivesFrom()
+            {
+                var answer = Serializer("Apex.Serialization.Internal.Reflection.StaticTypeInfo")
+                    .GetMethod("HasNoDescendents", BindingFlags.Static | BindingFlags.NonPublic)?.Invoke(null, new object[] { Declared("Shared.Class") });
+                return (bool)(answer ?? throw new MissingMethodException("StaticTypeInfo.HasNoDescendents"));
+            }
 
             private Type Serializer(string name) => _serializer.GetType(name, true) ?? throw new TypeLoadException(name);
 
@@ -137,13 +143,11 @@ namespace Apex.Serialization.Tests
 
         private static readonly Lazy<StandInProcess> WithTheSubclass = new Lazy<StandInProcess>(() => new StandInProcess("with the subclass", true));
 
-        /// <summary>
-        /// The values are the ones a reader that takes the class for the other form read back wrong without throwing:
-        /// with other values the same misreading ends in an exception.
-        /// </summary>
         [Theory]
         [InlineData(false, "Shared.HoldsOneRoot", true, 0, 1, 5, 3)]
         [InlineData(true, "Shared.HoldsOneRoot", true, 0, 5, 0, 1)]
+        [InlineData(false, "Shared.HoldsOneRoot", true, 10, 1, 5, 3)]
+        [InlineData(true, "Shared.HoldsOneRoot", true, 10, 5, 0, 1)]
         [InlineData(false, "Shared.HoldsOneRoot", false, 10, 1, 5, 3)]
         [InlineData(true, "Shared.HoldsOneRoot", false, 10, 5, 0, 1)]
         [InlineData(false, "Shared.HoldsAnArrayRoot", true, 0, 1, 5, 3)]
@@ -151,6 +155,8 @@ namespace Apex.Serialization.Tests
         public void AnInstanceOfExactlyASharedClassReadsBackTheSameInAProcessThatDiffersInHavingLoadedASubclassOfIt(
             bool writerHasTheSubclass, string rootType, bool versionIds, int inliningDepth, int a, int tag, int length)
         {
+            WithTheSubclass.Value.TakesTheSharedClassForOneNothingDerivesFrom().Should().BeFalse("the rows need one stand-in process that counts the subclass");
+            WithoutTheSubclass.Value.TakesTheSharedClassForOneNothingDerivesFrom().Should().BeTrue("the rows need one stand-in process that doesn't count the subclass");
             var writer = writerHasTheSubclass ? WithTheSubclass.Value : WithoutTheSubclass.Value;
             var reader = writerHasTheSubclass ? WithoutTheSubclass.Value : WithTheSubclass.Value;
             var written = Build(writer, rootType, a, tag, length);
@@ -196,7 +202,7 @@ namespace Apex.Serialization.Tests
                 null => "null",
                 int number => number.ToString(),
                 IEnumerable items => $"[{string.Join(",", items.Cast<object?>().Select(Shown))}]",
-                _ => $"{value.GetType().FullName}{{{string.Join(",", value.GetType().GetFields().OrderBy(x => x.Name).Select(x => $"{x.Name}={Shown(x.GetValue(value))}"))}}}",
+                _ => $"{value.GetType().FullName}({string.Join(",", value.GetType().GetFields().OrderBy(x => x.Name).Select(x => $"{x.Name}={Shown(x.GetValue(value))}"))})",
             };
         }
     }

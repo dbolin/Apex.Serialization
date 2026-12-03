@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Apex.Serialization.Internal;
-using Apex.Serialization.Internal.Reflection;
 using FluentAssertions;
 using Xunit;
 
@@ -328,10 +327,7 @@ namespace Apex.Serialization.Tests
         [Fact]
         public void PrecompilingAnUnsealedLeafGeneratesItsSealedVariants()
         {
-            // The fixture only means anything while nothing in the test assembly subclasses UnsealedLeaf —
-            // fail here, at the precondition, if that changes.
             typeof(UnsealedLeaf).IsSealed.Should().BeFalse();
-            StaticTypeInfo.HasNoDescendents(typeof(UnsealedLeaf)).Should().BeTrue();
 
             using var binary = CreateBinary(flattenClassHierarchy: false);
             binary.Precompile(typeof(UnsealedLeaf));
