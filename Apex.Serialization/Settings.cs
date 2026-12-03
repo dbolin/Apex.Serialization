@@ -344,6 +344,8 @@ namespace Apex.Serialization
             return throughGenericDefinition || registeredType == type;
         }
 
+        internal bool HasCustomSerializers => SupportSerializationHooks && CustomActionSerializers.Count != 0;
+
         internal bool HasCustomSerializer(Type type)
         {
             return SupportSerializationHooks && CustomActionSerializers.Keys.Any(x => MatchesRegistration(x, type, out _));

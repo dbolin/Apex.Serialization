@@ -60,6 +60,14 @@ namespace Apex.Serialization.Internal
         }
 
         [DoesNotReturn]
+        internal static void ThrowNotTheDeclaredType(Type declaredType, object value)
+        {
+            throw new InvalidOperationException(
+                $"An object of type {value.GetType().FullName} can't be written where {declaredType.FullName} is declared, because {declaredType.FullName} is already written and read as a type nothing derives from."
+                + " Load the assembly that defines the subclass before the serializer first writes or reads the declared type.");
+        }
+
+        [DoesNotReturn]
         internal static void ThrowImpossibleObjectType(Type type)
         {
             throw new InvalidDataException($"The serialized data holds an object of type {type.FullName}, which isn't a type an object can be read as");

@@ -133,6 +133,10 @@ namespace Apex.Serialization.Internal
         private static readonly MethodInfo WriteTypeRefMethod =
             typeof(TBinary).GetMethod("WriteTypeRef", InstanceFlags)!;
 
+        private static readonly MethodInfo ThrowNotTheDeclaredTypeMethod =
+            typeof(ThrowHelper).GetMethod(nameof(ThrowHelper.ThrowNotTheDeclaredType), BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("ThrowNotTheDeclaredType not found");
+
         private static readonly MethodInfo ReadTypeRefMethod =
             typeof(TBinary).GetMethod("ReadTypeRef", InstanceFlags)!;
 

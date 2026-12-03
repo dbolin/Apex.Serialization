@@ -263,6 +263,15 @@ namespace Apex.Serialization.Internal
                 }
             }
 
+            // The declared type was taken for one nothing derives from when this was generated.  An instance of a
+            // subclass that loaded since would otherwise be written as the declared type, without its own fields.
+            if (!shouldWriteTypeInfo && !isBoundary && !type.IsValueType && !type.IsSealed)
+            {
+                writeStatements.Add(Expression.IfThen(
+                    Expression.Not(Expression.TypeEqual(actualSource, type)),
+                    Expression.Call(ThrowNotTheDeclaredTypeMethod, Expression.Constant(type), actualSource)));
+            }
+
             if (shouldWriteTypeInfo)
             {
                 if (maxSizeNeeded > 0)
@@ -1149,7 +1158,10 @@ namespace Apex.Serialization.Internal
             return settings.UseConstructors
                 && (
                     settings.SerializationMode == Mode.Tree
-                    || (Attribute.GetCustomAttribute(type, typeof(ImmutableAttribute)) as ImmutableAttribute)?.OnFaith == false
+                    // The analyzer behind [Immutable] checks a class's fields, which rules out a reference back through
+                    // them.  It can't see what a member's write Action writes.
+                    || (!settings.HasCustomSerializers
+                        && (Attribute.GetCustomAttribute(type, typeof(ImmutableAttribute)) as ImmutableAttribute)?.OnFaith == false)
                     || StaticTypeInfo.CannotReferenceSelf(type, settings)
                     );
         }

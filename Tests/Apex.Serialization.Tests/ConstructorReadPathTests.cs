@@ -130,6 +130,19 @@ namespace Apex.Serialization.Tests
             }
         }
 
+        [Immutable]
+        public sealed class ImmutableHandleOwner
+        {
+            public readonly Handle Handle;
+            public readonly int Number;
+
+            public ImmutableHandleOwner(Handle handle, int number)
+            {
+                Handle = handle;
+                Number = number;
+            }
+        }
+
         public sealed class Ring
         {
             public List<Ring> Others;
@@ -246,6 +259,20 @@ namespace Apex.Serialization.Tests
             {
                 read.Number.Should().Be(6);
                 read.Slot.Handle.Target.Should().BeSameAs(read);
+            }, InGraphMode);
+        }
+
+        [Fact]
+        public void AnImmutableHolderItsCustomSerializedValueRefersToReadsBackAsThatHolder()
+        {
+            var handle = Handle.To(null);
+            var owner = new ImmutableHandleOwner(handle, 6);
+            handle.Target = owner;
+
+            RoundTrip(owner, (_, read) =>
+            {
+                read.Number.Should().Be(6);
+                read.Handle.Target.Should().BeSameAs(read);
             }, InGraphMode);
         }
 

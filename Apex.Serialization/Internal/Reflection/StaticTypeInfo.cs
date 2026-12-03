@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 
 namespace Apex.Serialization.Internal.Reflection
@@ -18,6 +19,13 @@ namespace Apex.Serialization.Internal.Reflection
         private static ConcurrentDictionary<Type, bool> _isSealedOrHasNoDescendantsMap = new ConcurrentDictionary<Type, bool>();
 
         internal static bool IsSealedOrHasNoDescendents(Type t) => t.IsSealed || HasNoDescendents(t);
+
+        /// <summary>
+        /// Whether a value declared as <paramref name="t"/> is always an instance of exactly <paramref name="t"/>, so
+        /// that it is written and read without its type.  The answer is given once per type, from the assemblies known
+        /// when it is first asked, and code is generated from it: a subclass in an assembly that loads later is refused
+        /// when it is written (<see cref="ThrowHelper.ThrowNotTheDeclaredType"/>).
+        /// </summary>
         internal static bool HasNoDescendents(Type t)
         {
             if (t.IsInterface || t.IsAbstract || typeof(Delegate).IsAssignableFrom(t))
@@ -25,113 +33,176 @@ namespace Apex.Serialization.Internal.Reflection
                 return false;
             }
 
-            return _isSealedOrHasNoDescendantsMap.GetOrAdd(t, k =>
+            return _isSealedOrHasNoDescendantsMap.GetOrAdd(t, type => type != typeof(object) && !HasSubclass(type));
+        }
+
+        private static readonly object _allAssembliesLock = new object();
+        private static readonly HashSet<Assembly> _scannedAssemblies = new HashSet<Assembly>();
+        private static readonly HashSet<Type> _closedBaseTypes = new HashSet<Type>();
+        private static readonly Dictionary<Type, List<Type>> _genericSubclasses = new Dictionary<Type, List<Type>>();
+
+        private static bool HasSubclass(Type type)
+        {
+            lock (_allAssembliesLock)
             {
-                if(t == typeof(object))
+                if (_scannedAssemblies.Count == 0)
+                {
+                    var assemblies = new HashSet<Assembly>();
+                    Add(assemblies, Assembly.GetEntryAssembly());
+                    assemblies.UnionWith(AppDomain.CurrentDomain.GetAssemblies());
+                    foreach (var assembly in assemblies)
+                    {
+                        Scan(assembly);
+                    }
+                }
+
+                // A class is most often derived from in its own assembly, which may have loaded after the first scan.
+                ScanAssembliesOf(type);
+
+                return _closedBaseTypes.Contains(type)
+                    || (type.IsGenericType
+                        && _genericSubclasses.TryGetValue(type.GetGenericTypeDefinition(), out var subclasses)
+                        && subclasses.Any(x => CanDeriveFrom(x, type)));
+            }
+        }
+
+        private static void ScanAssembliesOf(Type type)
+        {
+            Scan(type.Assembly);
+
+            if (type.GetElementType() is { } elementType)
+            {
+                ScanAssembliesOf(elementType);
+            }
+
+            foreach (var argument in type.GenericTypeArguments)
+            {
+                ScanAssembliesOf(argument);
+            }
+        }
+
+        private static void Scan(Assembly assembly)
+        {
+            if (!_scannedAssemblies.Add(assembly))
+            {
+                return;
+            }
+
+            foreach (var type in LoadableTypes(assembly))
+            {
+                var baseType = type.BaseType;
+                if (baseType == null || baseType == typeof(object))
+                {
+                    continue;
+                }
+
+                if (!baseType.ContainsGenericParameters)
+                {
+                    _closedBaseTypes.Add(baseType);
+                    continue;
+                }
+
+                var definition = baseType.GetGenericTypeDefinition();
+
+                // System.Private.Xml keeps a List<T> subclass to itself.  Counting such a class would put a type
+                // reference on every List<T> written, and an instance of one is refused when it is written.
+                if (definition.Assembly == typeof(object).Assembly && type.Assembly != definition.Assembly && !type.IsVisible)
+                {
+                    continue;
+                }
+
+                if (!_genericSubclasses.TryGetValue(definition, out var subclasses))
+                {
+                    subclasses = new List<Type>();
+                    _genericSubclasses.Add(definition, subclasses);
+                }
+
+                subclasses.Add(type);
+            }
+        }
+
+        private static IEnumerable<Type> LoadableTypes(Assembly assembly)
+        {
+            try
+            {
+                return assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                return e.Types.OfType<Type>();
+            }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="subclass"/>, a generic class whose base class is written over its own type
+        /// parameters, can be constructed so that its base class is <paramref name="type"/>.
+        /// </summary>
+        private static bool CanDeriveFrom(Type subclass, Type type)
+        {
+            var arguments = new Type?[subclass.GetGenericArguments().Length];
+            if (subclass.BaseType is not { } baseType || !Matches(baseType, type, arguments))
+            {
+                return false;
+            }
+
+            // A parameter the base class doesn't use can be given any type.
+            if (Array.IndexOf(arguments, null) >= 0)
+            {
+                return true;
+            }
+
+            try
+            {
+                subclass.MakeGenericType(arguments.OfType<Type>().ToArray());
+                return true;
+            }
+            catch (ArgumentException)
+            {
+                // The arguments break a constraint on the subclass's type parameters.
+                return false;
+            }
+        }
+
+        private static bool Matches(Type pattern, Type type, Type?[] arguments)
+        {
+            if (pattern.IsGenericParameter)
+            {
+                var bound = arguments[pattern.GenericParameterPosition];
+                arguments[pattern.GenericParameterPosition] = type;
+                return bound == null || bound == type;
+            }
+
+            if (!pattern.ContainsGenericParameters)
+            {
+                return pattern == type;
+            }
+
+            if (pattern.IsArray)
+            {
+                return type.IsArray
+                    && pattern.IsSZArray == type.IsSZArray
+                    && pattern.GetArrayRank() == type.GetArrayRank()
+                    && pattern.GetElementType() is { } patternElement
+                    && type.GetElementType() is { } element
+                    && Matches(patternElement, element, arguments);
+            }
+
+            if (!pattern.IsGenericType || !type.IsGenericType || pattern.GetGenericTypeDefinition() != type.GetGenericTypeDefinition())
+            {
+                return false;
+            }
+
+            var patternArguments = pattern.GetGenericArguments();
+            var typeArguments = type.GetGenericArguments();
+            for (var i = 0; i < patternArguments.Length; ++i)
+            {
+                if (!Matches(patternArguments[i], typeArguments[i], arguments))
                 {
                     return false;
                 }
-
-                return !GetTypesWithDescendents().Contains(t);
-            }
-            );
-        }
-
-        private static HashSet<Type>? _allTypes;
-        private static HashSet<Type>? _typesWithDescendents;
-        private static object _allAssembliesLock = new object();
-
-        private static HashSet<Type> AllTypes()
-        {
-            if (_allTypes != null)
-            {
-                return _allTypes;
             }
 
-            lock (_allAssembliesLock)
-            {
-                var entry = Assembly.GetEntryAssembly();
-                var allAssemblies = new HashSet<Assembly>();
-                Add(allAssemblies, entry);
-
-                foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    allAssemblies.Add(assembly);
-                }
-
-                _allTypes = GetAllTypesFrom(allAssemblies);
-                return _allTypes;
-            }
-        }
-
-        private static HashSet<Type> GetTypesWithDescendents()
-        {
-            if(_typesWithDescendents != null)
-            {
-                return _typesWithDescendents;
-            }
-
-            lock(_allAssembliesLock)
-            {
-                _typesWithDescendents = GetAllTypesWithDescendents(AllTypes());
-                return _typesWithDescendents;
-            }
-        }
-
-        private static HashSet<Type> GetAllTypesWithDescendents(HashSet<Type> allTypes)
-        {
-            var result = new HashSet<Type>();
-            foreach(var type in allTypes)
-            {
-                if(type.BaseType != null)
-                {
-                    result.Add(type.BaseType);
-                }
-            }
-
-            return result;
-        }
-
-        private static HashSet<Type> GetAllTypesFrom(HashSet<Assembly> allAssemblies)
-        {
-            var result = new HashSet<Type>();
-            foreach (var assembly in allAssemblies)
-            {
-                try
-                {
-                    foreach (var type in assembly.DefinedTypes)
-                    {
-                        if(type.BaseType == typeof(object))
-                        {
-                            continue;
-                        }
-
-                        result.Add(type);
-                    }
-                }
-                catch (ReflectionTypeLoadException e)
-                {
-                    if(e.Types != null)
-                    {
-                        foreach(var type in e.Types)
-                        {
-                            if(type == null)
-                            {
-                                continue;
-                            }
-
-                            if (type.BaseType == typeof(object))
-                            {
-                                continue;
-                            }
-
-                            result.Add(type);
-                        }
-                    }
-                }
-            }
-
-            return result;
+            return true;
         }
 
         private static void Add(HashSet<Assembly> allAssemblies, Assembly? initial)
