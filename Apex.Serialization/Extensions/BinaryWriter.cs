@@ -1,5 +1,7 @@
 ﻿using Apex.Serialization.Internal;
+using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Apex.Serialization.Extensions
 {
@@ -27,6 +29,16 @@ namespace Apex.Serialization.Extensions
         public void WriteObject<T>(T value)
         {
             _instance.WriteObjectEntry(value);
+        }
+
+        public void WriteValues<T>(ReadOnlySpan<T> values) where T : unmanaged
+        {
+            _instance.WriteBlittable(ref MemoryMarshal.GetReference(values), values.Length);
+        }
+
+        public void WriteBytes(ReadOnlySpan<byte> bytes)
+        {
+            _instance._stream.WriteValues<byte>(bytes);
         }
     }
 }

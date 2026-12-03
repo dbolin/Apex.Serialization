@@ -139,17 +139,37 @@ A registration applies to every value of the matching type, including a value ty
 
 A value type's read Action gets a copy it can't fill in, so register a custom instantiator with `Settings.RegisterCustomInstantiator<CustomType>(readFunc)` to produce the value.  The instantiator runs first and may read object references in graph mode (unless it's read from inside a class's instantiator).  The read Action still runs after it, so between them they must read exactly what the write Action wrote, or the rest of the stream is read out of step.  Without an instantiator the value reads back as its default.
 
-Both the write Action and read Action will be called with an instance of the type being serialized/deserialized and a BinaryWriter/BinaryReader interface which exposes three methods:
+Both the write Action and read Action will be called with an instance of the type being serialized/deserialized and a BinaryWriter/BinaryReader interface which exposes these methods:
 
 ```csharp
         void Write(string input);
         void Write<T>(T value) where T : struct;
         void WriteObject<T>(T value);
+        void WriteValues<T>(ReadOnlySpan<T> values) where T : unmanaged;
+        void WriteBytes(ReadOnlySpan<byte> bytes);
 ```
 
 The Actions can optionally take a third parameter for context, which is set on the Binary instance with SetCustomHookContext.
 
 The reader has corresponding methods for reading back the values.  Behavior of the generic Write/Read method when passed a non-primitive is undefined.  If multiple customer serializers match an object, they will all be called in the order in which they were registered.
+
+`WriteValues` writes a run of values straight from the memory they are in, and `WriteBytes` does the same for bytes, so data kept outside the managed heap doesn't have to be copied into an array or written one value at a time.  Neither writes a length: write the count yourself, and read into a span of that length with `ReadValues` or `ReadBytes`, which throw `EndOfStreamException` if the data ends before the span is full.  `WriteValues` writes the bytes an array of the values writes after its length when it's written as one copy of its memory (padding as zeros, a struct with a declared size as it is), and doesn't run a custom serializer registered for the value type.
+
+```csharp
+settings.RegisterCustomSerializer<ItemStore>(
+    (store, writer) =>
+    {
+        writer.Write(store.Count);
+        writer.WriteValues<Item>(store.Items);
+    },
+    (store, reader) =>
+    {
+        store.Allocate(reader.Read<int>());
+        reader.ReadValues(store.Items);
+    });
+```
+
+Here `Items` is a `Span<Item>` over memory the store allocated.  A type with a custom serializer is written only by its Actions, so `ItemStore` can hold a pointer to that memory, which the serializer would otherwise refuse.  (Limitations says how to treat a count like this one when the data comes from another process.)
 
 #### Tips for best performance
 

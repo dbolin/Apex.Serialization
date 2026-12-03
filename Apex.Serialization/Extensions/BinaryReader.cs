@@ -1,5 +1,7 @@
 ﻿using Apex.Serialization.Internal;
+using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Apex.Serialization.Extensions
 {
@@ -27,6 +29,16 @@ namespace Apex.Serialization.Extensions
         public T ReadObject<T>()
         {
             return _instance.ReadObjectEntry<T>();
+        }
+
+        public void ReadValues<T>(Span<T> values) where T : unmanaged
+        {
+            _instance.ReadBlittable(ref MemoryMarshal.GetReference(values), values.Length);
+        }
+
+        public void ReadBytes(Span<byte> bytes)
+        {
+            _instance._stream.ReadBytes(bytes);
         }
     }
 }

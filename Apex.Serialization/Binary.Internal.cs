@@ -1112,7 +1112,7 @@ namespace Apex.Serialization
             return array;
         }
 
-        private void WriteBlittable<T>(ref T first, long count)
+        internal void WriteBlittable<T>(ref T first, long count)
             where T : unmanaged
         {
             var chunk = Math.Max(1, BlittableChunkBytes / Unsafe.SizeOf<T>());
@@ -1123,7 +1123,7 @@ namespace Apex.Serialization
             }
         }
 
-        private void ReadBlittable<T>(ref T first, long count)
+        internal void ReadBlittable<T>(ref T first, long count)
             where T : unmanaged
         {
             var chunk = Math.Max(1, BlittableChunkBytes / Unsafe.SizeOf<T>());
