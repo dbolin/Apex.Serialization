@@ -33,6 +33,7 @@ namespace Apex.Serialization.Extensions
 
         public void WriteValues<T>(ReadOnlySpan<T> values) where T : unmanaged
         {
+            PointerCheck<T>.ThrowIfHoldsPointer();
             _instance.WriteBlittable(ref MemoryMarshal.GetReference(values), values.Length);
         }
 

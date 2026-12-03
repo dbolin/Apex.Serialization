@@ -31,7 +31,7 @@ namespace Benchmark
             public Span<Item> AsSpan() => new Span<Item>(Items, Count);
         }
 
-        [Params(16_384, 1_048_576)]
+        [Params(16_384, 131_072)]
         public int Count;
 
         private static Item* _loadBuffer;
@@ -85,8 +85,8 @@ namespace Benchmark
                 items.AsSpan().CopyTo(store.AsSpan());
             });
 
-        [GlobalSetup]
-        public void Setup()
+        [GlobalSetup(Targets = new[] { nameof(SaveBlock), nameof(SavePerItem), nameof(SaveManagedArray) })]
+        public void SetupSave()
         {
             _store.Items = (Item*)NativeMemory.Alloc((UIntPtr)(uint)Count, (UIntPtr)(uint)sizeof(Item));
             _store.Count = Count;
@@ -94,12 +94,22 @@ namespace Benchmark
             {
                 _store.Items[i] = new Item { Id = i, Owner = i / 7, X = i * 0.5, Y = -i, VelocityX = 1, VelocityY = 2, Kind = i % 5, Flags = i, Health = 100, Armor = 3 };
             }
+        }
 
+        [GlobalSetup(Target = nameof(LoadBlock))]
+        public void SetupLoadBlock() => SetupLoad(_blockBinary, _block);
+
+        [GlobalSetup(Target = nameof(LoadPerItem))]
+        public void SetupLoadPerItem() => SetupLoad(_perItemBinary, _perItem);
+
+        [GlobalSetup(Target = nameof(LoadManagedArray))]
+        public void SetupLoadManagedArray() => SetupLoad(_managedArrayBinary, _managedArray);
+
+        private void SetupLoad(IBinary binary, MemoryStream payload)
+        {
+            SetupSave();
             _loadBuffer = (Item*)NativeMemory.Alloc((UIntPtr)(uint)Count, (UIntPtr)(uint)sizeof(Item));
-
-            _blockBinary.Write(_store, _block);
-            _perItemBinary.Write(_store, _perItem);
-            _managedArrayBinary.Write(_store, _managedArray);
+            binary.Write(_store, payload);
         }
 
         [Benchmark(Baseline = true)]
@@ -152,6 +162,7 @@ namespace Benchmark
             _managedArrayBinary.Dispose();
             NativeMemory.Free(_store.Items);
             NativeMemory.Free(_loadBuffer);
+            _loadBuffer = null;
         }
 
         private static IBinary Create(Action<NativeStore, IBinaryWriter> save, Action<NativeStore, IBinaryReader> load)

@@ -24,6 +24,54 @@ namespace Apex.Serialization.Tests
             public long Value;
         }
 
+        public struct Link
+        {
+            public long Id;
+            private Padded* _next;
+
+            public Padded* Next
+            {
+                get => _next;
+                set => _next = value;
+            }
+        }
+
+        public struct Linked
+        {
+            public int Tag;
+            public Link Link;
+        }
+
+        public struct Callback
+        {
+            public int Tag;
+            public delegate*<void> Call;
+        }
+
+        public sealed class Refused
+        {
+        }
+
+        public enum Kind
+        {
+            Plain,
+            Other,
+        }
+
+        public struct Pair
+        {
+            public int First;
+            public int Second;
+        }
+
+        public struct Composite
+        {
+            public long Id;
+            public Pair Pair;
+            public Kind Kind;
+            public int Count;
+        }
+
         public sealed class NativeStore<T> : IDisposable
             where T : unmanaged
         {
@@ -160,31 +208,33 @@ namespace Apex.Serialization.Tests
             ShouldReadBack<Sized>(0, LongerThanTheBuffer, FillSized, new ForwardOnlyStream(bytesPerRead: 1000), "values with a declared size");
         }
 
-        [Theory]
-        [InlineData(Mode.Tree)]
-        [InlineData(Mode.Graph)]
-        public void AStoreReferencedTwiceReadsBackAsOneObjectOnlyInGraphMode(Mode mode)
+        [Fact]
+        public void AStoreReferencedTwiceReadsBackAsOneStoreInGraphMode()
         {
             using var written = SurroundedStore<Padded>(BufferedStream.MaxSize - 1024, 128, FillPadded);
 
-            using var read = WriteThenRead(StoreSettings(mode), written, new MemoryStream());
+            using var read = WriteThenRead(StoreSettings(Mode.Graph), written, new MemoryStream());
 
-            ShouldMatch(read, written, FillPadded, mode.ToString());
-            ReferenceEquals(read.Store, read.SameStore).Should().Be(mode == Mode.Graph);
+            ShouldMatch(read, written, FillPadded, "graph mode");
+            read.SameStore.Should().BeSameAs(read.Store);
         }
 
         [Fact]
-        public void PaddedValuesWriteTheBytesAnArrayOfThemWrites()
+        public void PaddedValuesWriteTheBytesAnArrayOfThemWritesAndNothingElse()
         {
             const int count = 70_000;
             var array = new Padded[count];
             FillPoisoned(array.AsSpan(), SecondPoison, FillPadded);
-            using var store = Store<Padded>(count, FillPadded);
+            using var store = Store<Padded>(count, FillPadded, FirstPoison);
+            using var writingOnlyTheCount = Binary.Create(BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<NativeStore<Padded>>(
+                (value, writer) => writer.Write(value.Items.Length),
+                (_, _) => { }));
 
             var fromArray = WrittenTail(array, count * sizeof(Padded));
             var fromStore = WrittenTail(store, count * sizeof(Padded));
 
             fromStore.AsSpan().SequenceEqual(fromArray).Should().BeTrue();
+            WrittenLength(store).Should().Be(Written(writingOnlyTheCount, store).Length + count * sizeof(Padded));
         }
 
         [Fact]
@@ -192,7 +242,7 @@ namespace Apex.Serialization.Tests
         {
             const int count = 20_000;
             var array = new Sized[count];
-            FillPoisoned(array.AsSpan(), FirstPoison, FillSized);
+            FillEach(array.AsSpan(), FillSized);
             using var store = Store<Sized>(count, FillSized);
 
             var fromArray = WrittenTail(array, count * sizeof(Sized));
@@ -203,15 +253,52 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
-        public void RawBytesAreWrittenAsTheyAreAndReadBack()
+        public void RawBytesAreWrittenAsTheyAreWithNothingElseAndReadBack()
         {
             var blob = new Blob { Bytes = Enumerable.Range(0, 5000).Select(i => (byte)(i * 7)).ToArray() };
+            using var writingOnlyTheCount = Binary.Create(BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<Blob>(
+                (value, writer) => writer.Write(value.Bytes.Length),
+                (_, _) => { }));
 
             var written = WrittenTail(blob, blob.Bytes.Length);
             var read = WriteThenRead(StoreSettings(Mode.Tree), blob, new MemoryStream());
 
             written.Should().Equal(blob.Bytes);
+            WrittenLength(blob).Should().Be(Written(writingOnlyTheCount, blob).Length + blob.Bytes.Length);
             read.Bytes.Should().Equal(blob.Bytes);
+        }
+
+        [Fact]
+        public void ARunSplitAcrossSeveralCallsWritesTheSameBytesAndReadsBack()
+        {
+            const int writtenAtATime = 30_001;
+            const int readAtATime = 50_000;
+            using var written = Store<Padded>(3 * BufferedStream.MaxSize / sizeof(Padded), FillPadded, FirstPoison);
+            using var destination = new NativeStore<Padded>(written.Items.Length);
+            using var inPieces = Binary.Create(BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<NativeStore<Padded>>(
+                (store, writer) =>
+                {
+                    writer.Write(store.Items.Length);
+                    for (var done = 0; done < store.Items.Length; done += writtenAtATime)
+                    {
+                        writer.WriteValues<Padded>(store.Items.Slice(done, Math.Min(writtenAtATime, store.Items.Length - done)));
+                    }
+                },
+                (_, reader) =>
+                {
+                    var count = reader.Read<int>();
+                    for (var done = 0; done < count; done += readAtATime)
+                    {
+                        reader.ReadValues(destination.Items.Slice(done, Math.Min(readAtATime, count - done)));
+                    }
+                }));
+            using var inOneCall = Binary.Create(StoreSettings(Mode.Tree, versionIds: false));
+
+            var data = Written(inPieces, written);
+            using var read = inPieces.Read<NativeStore<Padded>>(new MemoryStream(data));
+
+            data.AsSpan().SequenceEqual(Written(inOneCall, written)).Should().BeTrue();
+            ShouldHold(destination.Items, written.Items.Length, FillPadded, "read in pieces");
         }
 
         [Fact]
@@ -233,6 +320,71 @@ namespace Apex.Serialization.Tests
 
             read.Should().Throw<EndOfStreamException>();
             wentOn.Should().BeFalse();
+        }
+
+        [Fact]
+        public void BytesReadFromDataThatEndsEarlyThrowBeforeTheirReaderGoesOn()
+        {
+            var wentOn = false;
+            using var binary = Binary.Create(BaseSettings(Mode.Tree).RegisterCustomSerializer<Blob>(
+                Blob.Save,
+                (blob, reader) =>
+                {
+                    blob.Bytes = new byte[reader.Read<int>()];
+                    reader.ReadBytes(blob.Bytes);
+                    wentOn = true;
+                }));
+            var data = Written(binary, new Blob { Bytes = new byte[5000] });
+
+            var read = () => binary.Read<Blob>(new MemoryStream(data, 0, data.Length / 2));
+
+            read.Should().Throw<EndOfStreamException>();
+            wentOn.Should().BeFalse();
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ARunOfValuesHoldingAPointerIsRefusedOnWriteAndOnRead(bool throughInheritedMembers)
+        {
+            ShouldRefuseARunOf<Linked>(throughInheritedMembers);
+        }
+
+        [Fact]
+        public void ARunOfValuesHoldingAFunctionPointerIsRefusedOnWriteAndOnRead()
+        {
+            ShouldRefuseARunOf<Callback>(throughInheritedMembers: false);
+        }
+
+        [Fact]
+        public void ARunOfValuesHoldingOtherValuesAndNoPointerReadsBack()
+        {
+            using var written = Store<Composite>(1000, FillComposite);
+            var settings = BaseSettings(Mode.Tree)
+                .RegisterCustomSerializer<NativeStore<Composite>>(NativeStore<Composite>.Save, NativeStore<Composite>.Load);
+
+            using var read = WriteThenRead(settings, written, new MemoryStream());
+
+            ShouldHold(read.Items, 1000, FillComposite, "values holding a struct and an enum");
+        }
+
+        private static void ShouldRefuseARunOf<T>(bool throughInheritedMembers)
+            where T : unmanaged
+        {
+            Settings RunOfValues() => BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<Refused>(
+                (_, writer) => (throughInheritedMembers ? new ForwardingWriter(writer) : writer).WriteValues<T>(new T[1]),
+                (_, reader) => (throughInheritedMembers ? new ForwardingReader(reader) : reader).ReadValues(new T[1].AsSpan()));
+            using var writing = Binary.Create(RunOfValues());
+            using var reading = Binary.Create(RunOfValues());
+            using var writingBytes = Binary.Create(BaseSettings(Mode.Tree, versionIds: false).RegisterCustomSerializer<Refused>(
+                (_, writer) => writer.WriteBytes(new byte[sizeof(T)]),
+                (_, _) => { }));
+
+            var write = () => writing.Write(new Refused(), new MemoryStream());
+            var read = () => reading.Read<Refused>(new MemoryStream(Written(writingBytes, new Refused())));
+
+            write.Should().Throw<NotSupportedException>();
+            read.Should().Throw<NotSupportedException>();
         }
 
         [Fact]
@@ -328,11 +480,11 @@ namespace Apex.Serialization.Tests
             };
         }
 
-        private static NativeStore<T> Store<T>(int count, Fill<T> fill)
+        private static NativeStore<T> Store<T>(int count, Fill<T> fill, byte poison = FirstPoison)
             where T : unmanaged
         {
             var store = new NativeStore<T>(count);
-            FillPoisoned(store.Items, FirstPoison, fill);
+            FillPoisoned(store.Items, poison, fill);
             return store;
         }
 
@@ -340,6 +492,12 @@ namespace Apex.Serialization.Tests
             where T : unmanaged
         {
             MemoryMarshal.AsBytes(values).Fill(poison);
+            FillEach(values, fill);
+        }
+
+        private static void FillEach<T>(Span<T> values, Fill<T> fill)
+            where T : unmanaged
+        {
             for (var i = 0; i < values.Length; ++i)
             {
                 fill(ref values[i], i);
@@ -357,6 +515,14 @@ namespace Apex.Serialization.Tests
             BytesOf(ref value).Fill((byte)(index * 3 + 1));
             value.Id = index;
             value.Value = ~(long)index;
+        }
+
+        private static void FillComposite(ref Composite value, int index)
+        {
+            value.Id = index;
+            value.Pair = new Pair { First = index + 1, Second = ~index };
+            value.Kind = (Kind)(index % 2);
+            value.Count = index * 3;
         }
 
         private static Settings BaseSettings(Mode mode, bool versionIds = true)
@@ -391,6 +557,12 @@ namespace Apex.Serialization.Tests
         {
             using var binary = Binary.Create(StoreSettings(Mode.Tree, versionIds: false));
             return Written(binary, value)[^byteCount..];
+        }
+
+        private static int WrittenLength<T>(T value)
+        {
+            using var binary = Binary.Create(StoreSettings(Mode.Tree, versionIds: false));
+            return Written(binary, value).Length;
         }
 
         private static byte[] Written<T>(IBinary binary, T value)

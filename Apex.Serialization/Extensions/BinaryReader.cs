@@ -33,6 +33,7 @@ namespace Apex.Serialization.Extensions
 
         public void ReadValues<T>(Span<T> values) where T : unmanaged
         {
+            PointerCheck<T>.ThrowIfHoldsPointer();
             _instance.ReadBlittable(ref MemoryMarshal.GetReference(values), values.Length);
         }
 

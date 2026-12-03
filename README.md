@@ -24,7 +24,7 @@ Using the latest package version is recommended.  Version 9 targets .NET 11; ver
 
 ### Limitations
 
-As the serialization is contract-less, the binary format produced depends on precise characteristics of the types serialized. Most changes to types, such as adding or removing fields, renaming types, or changing relationships between types will break compatibility with previously serialized data.  Serializing and deserializing between different chip architectures and .NET runtimes is not supported.  Data written by another version of the library isn't guaranteed to read either: the version id of a type that has a custom serializer takes in the library's version, so with `UseSerializedVersionId` on, any other version refuses such data.
+As the serialization is contract-less, the binary format produced depends on precise characteristics of the types serialized. Most changes to types, such as adding or removing fields, renaming types, or changing relationships between types will break compatibility with previously serialized data.  Serializing and deserializing between different chip architectures and .NET runtimes is not supported.  Data written by another version of the library isn't guaranteed to read either: the version id of a type that has a custom serializer, and of any type that holds one, directly or through other types, in fields or arrays where it's written inline, takes in the library's version, so with `UseSerializedVersionId` on, any other version refuses such data.
 
 The reader works on managed buffers with bounds checks, so data that is malformed or was written by an incompatible version makes `Read` throw rather than read or write outside them.  The exceptions it raises include `EndOfStreamException` when the data ends early, `InvalidDataException` for a length, reference, delegate or object type that can't be valid, `InvalidOperationException` for a type it can't resolve, that isn't marked serializable or (with `UseSerializedVersionId`) that has a different version id, `NotSupportedException` for a type it can't read (one holding pointers or handles, or a delegate when functions aren't allowed) or an array too large to check against a stream that can't seek, and `InsufficientExecutionStackException` when the data nests deeper than the thread's stack allows.  A stored type name resolves among the loaded assemblies, and loads an assembly only when one with that name is in the runtime's trusted platform assemblies list (the framework and the application's own dependencies); a type the named assembly forwards elsewhere is bound the way the runtime binds that assembly's references.  A length is checked against what the stream can still supply before anything is allocated for it, so what a corrupt length allocates stays proportional to the size of the data (except for an array of a value type that has a custom read action or reads no bytes, whose length isn't checked).
 
@@ -37,7 +37,7 @@ Reading data from another process or machine also needs the caller to:
 
 Some types aren't supported:
 - Objects that use randomized hashing or other runtime specific data to determine their behavior (including HashSet<>, Dictionary<,> and their immutable counterparts) unless you specifically use a comparer/objects that don't have that randomization
-- Objects containing pointers or handles to unmanaged resources
+- Objects containing pointers or handles to unmanaged resources, unless the type has a custom serializer, which then writes it itself, or is a boundary type
 - BlockingCollection\<> and types in System.Collections.Concurrent
 - Non-generic standard collections
 - Delegates to dynamic methods, such as those `DynamicMethod` and usually `LambdaExpression.Compile` create, which have no declaring type for the reader to find them in (writing one throws `NotSupportedException`)
@@ -151,9 +151,11 @@ Both the write Action and read Action will be called with an instance of the typ
 
 The Actions can optionally take a third parameter for context, which is set on the Binary instance with SetCustomHookContext.
 
-The reader has corresponding methods for reading back the values.  Behavior of the generic Write/Read method when passed a non-primitive is undefined.  If multiple customer serializers match an object, they will all be called in the order in which they were registered.
+The reader has corresponding methods for reading back the values.  `Write<T>` and `Read<T>` take a value type that holds no reference or pointer and write and read it as its memory, with padding written as zeros; their behavior for any other type is undefined.  If multiple custom serializers match an object, they will all be called in the order in which they were registered.
 
-`WriteValues` writes a run of values straight from the memory they are in, and `WriteBytes` does the same for bytes, so data kept outside the managed heap doesn't have to be copied into an array or written one value at a time.  Neither writes a length: write the count yourself, and read into a span of that length with `ReadValues` or `ReadBytes`, which throw `EndOfStreamException` if the data ends before the span is full.  `WriteValues` writes the bytes an array of the values writes after its length when it's written as one copy of its memory (padding as zeros, a struct with a declared size as it is), and doesn't run a custom serializer registered for the value type.
+`WriteValues` writes a run of values straight from the memory they are in, and `WriteBytes` does the same for bytes, so data kept outside the managed heap doesn't have to be copied into an array or written one value at a time.  Neither writes a length: write the count yourself, and read that many values back with `ReadValues` or `ReadBytes`, which throw `EndOfStreamException` if the data ends before the span is full (and can leave it partly filled).  A run has no framing of its own, so it can be written or read in several calls whose lengths add up to the count.
+
+`WriteValues` always writes the values as one copy of their memory, the way an array of them is written after its length when nothing stops that: padding is written as zeros, and a struct with a declared size as it is.  Every field is in that copy, a [NonSerialized] one included, and no custom serializer runs for the value type or for a value inside it.  A value type that holds a pointer, a function pointer included, is refused with `NotSupportedException`, since the copy would carry the address.  Memory the runtime didn't allocate may not be zeroed, so clear it first where equal values of a struct with a declared size have to write equal bytes.  A writer or reader of your own that doesn't supply these members gets them through its `Write<T>` and `Read<T>`, a value at a time, so the bytes are what its `Write<T>` writes and the end of the data is reported the way its `Read<T>` reports it.
 
 ```csharp
 settings.RegisterCustomSerializer<ItemStore>(
@@ -169,7 +171,7 @@ settings.RegisterCustomSerializer<ItemStore>(
     });
 ```
 
-Here `Items` is a `Span<Item>` over memory the store allocated.  A type with a custom serializer is written only by its Actions, so `ItemStore` can hold a pointer to that memory, which the serializer would otherwise refuse.  (Limitations says how to treat a count like this one when the data comes from another process.)
+Here `Items` is a `Span<Item>` over memory the store allocated.  A type with a custom serializer is written only by its write Action, so `ItemStore` can hold a pointer to that memory, which the serializer would otherwise refuse.  If the read fails, in this Action or later in the same `Read`, the store is never returned, so it needs a finalizer to free what it allocated.  The example trusts its count.  When the data comes from another process, Limitations says to treat a count like this one as a hint: read the run in several `ReadValues` calls and grow the store as the values arrive, instead of allocating the count up front.
 
 #### Tips for best performance
 

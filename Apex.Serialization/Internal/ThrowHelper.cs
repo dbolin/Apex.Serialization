@@ -82,6 +82,12 @@ namespace Apex.Serialization.Internal
             throw new NotSupportedException($"An array of {elementCount} elements is too large to check against a stream that can't seek");
         }
 
+        [DoesNotReturn]
+        internal static void ThrowValuesHoldPointer(Type type)
+        {
+            throw new NotSupportedException($"Values of type {type.FullName} can't be written or read as a run: the type holds a pointer");
+        }
+
         /// <summary>
         /// The exception the span constructor these checks replace throws for a position outside the buffer:
         /// <c>MalformedInputTests</c> counts one as a read that got past every check on the data, so a different type would
