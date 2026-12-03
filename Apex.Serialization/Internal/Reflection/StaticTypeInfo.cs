@@ -9,7 +9,7 @@ namespace Apex.Serialization.Internal.Reflection
 {
     internal static class StaticTypeInfo<T>
     {
-        internal static bool IsSealedOrHasNoDescendents = typeof(T).IsSealed || StaticTypeInfo.HasNoDescendents(typeof(T));
+        internal static bool IsSealedOrHasNoDescendents = StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(T));
         internal static bool IsValueType = typeof(T).IsValueType;
         internal static bool IsNullable = typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(Nullable<>);
     }
@@ -18,7 +18,17 @@ namespace Apex.Serialization.Internal.Reflection
     {
         private static ConcurrentDictionary<Type, bool> _isSealedOrHasNoDescendantsMap = new ConcurrentDictionary<Type, bool>();
 
-        internal static bool IsSealedOrHasNoDescendents(Type t) => t.IsSealed || HasNoDescendents(t);
+        internal static bool IsSealedOrHasNoDescendents(Type t) => AllowsNoOtherType(t) || HasNoDescendents(t);
+
+        /// <summary>
+        /// Whether the declaration of <paramref name="t"/> alone rules out an instance of another type.  Every array
+        /// type is sealed, yet an array of a class is also an instance of the array type of each class and interface
+        /// its element type converts to, so an array answers as its element type does.
+        /// </summary>
+        internal static bool AllowsNoOtherType(Type t)
+        {
+            return t.IsArray && t.GetElementType() is { } elementType ? AllowsNoOtherType(elementType) : t.IsSealed;
+        }
 
         /// <summary>
         /// Whether a value declared as <paramref name="t"/> is always an instance of exactly <paramref name="t"/>, so
@@ -28,6 +38,11 @@ namespace Apex.Serialization.Internal.Reflection
         /// </summary>
         internal static bool HasNoDescendents(Type t)
         {
+            if (t.IsArray)
+            {
+                return t.GetElementType() is { } elementType && IsSealedOrHasNoDescendents(elementType);
+            }
+
             if (t.IsInterface || t.IsAbstract || typeof(Delegate).IsAssignableFrom(t))
             {
                 return false;

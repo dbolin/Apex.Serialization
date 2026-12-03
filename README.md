@@ -42,7 +42,7 @@ Some types aren't supported:
 - Non-generic standard collections
 - Delegates to dynamic methods, such as those `DynamicMethod` and usually `LambdaExpression.Compile` create, which have no declaring type for the reader to find them in (writing one throws `NotSupportedException`)
 - Delegates over unmanaged function pointers, such as those `Marshal.GetDelegateForFunctionPointer` creates (writing one throws `NotSupportedException`)
-- An instance of a subclass held where its base class is declared, when the subclass's assembly loaded after the serializer first wrote or read the base class or a type that holds it (writing one throws `InvalidOperationException`; load such an assembly before the first write or read)
+- An instance of a subclass held where its base class is declared, or an array of the subclass where an array of the base class is declared, when the subclass's assembly loaded after the serializer first wrote or read the base class or a type that holds it (writing one throws `InvalidOperationException`; load such an assembly before the first write or read)
 
 Requires code generation capabilities
 

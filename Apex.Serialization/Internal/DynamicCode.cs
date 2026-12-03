@@ -264,8 +264,8 @@ namespace Apex.Serialization.Internal
             }
 
             // The declared type was taken for one nothing derives from when this was generated.  An instance of a
-            // subclass that loaded since would otherwise be written as the declared type, without its own fields.
-            if (!shouldWriteTypeInfo && !isBoundary && !type.IsValueType && !type.IsSealed)
+            // subclass that loaded since, or an array of one, would otherwise be written as the declared type.
+            if (!shouldWriteTypeInfo && !isBoundary && !StaticTypeInfo.AllowsNoOtherType(type))
             {
                 writeStatements.Add(Expression.IfThen(
                     Expression.Not(Expression.TypeEqual(actualSource, type)),

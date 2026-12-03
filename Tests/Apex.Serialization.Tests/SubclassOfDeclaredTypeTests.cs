@@ -149,6 +149,40 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
+        public void ASubclassAnotherAssemblyKeepsToItselfIsRefusedWhereItsCoreLibraryBaseClassIsDeclared()
+        {
+            Action write = () => RoundTrip(Held<Tuple<long>>(new KeptToThisAssembly<long>(5)));
+
+            write.Should().Throw<InvalidOperationException>().WithMessage("*KeptToThisAssembly*Tuple*");
+        }
+
+        [Fact]
+        public void AnArrayInAFieldDeclaredAsAnArrayOfItsElementsBaseTypeReadsBackAsItsOwnType()
+        {
+            RoundTrip(Held<object[]>(new[] { "a", "b" }), (_, read) =>
+            {
+                read[1].Value.Should().BeOfType<string[]>().Which.Should().Equal("a", "b");
+                read[1].After.Should().Be(4);
+            });
+        }
+
+        [Fact]
+        public void AnArrayOfArraysInAFieldDeclaredAsAnArrayOfArraysOfItsElementsBaseTypeReadsBackAsItsOwnType()
+        {
+            RoundTrip(Held<object[][]>(new[] { new[] { "a" }, new[] { "b", "c" } }), (_, read) =>
+            {
+                read[1].Value.Should().BeOfType<string[][]>().Which[1].Should().Equal("b", "c");
+                read[1].After.Should().Be(4);
+            });
+        }
+
+        [Fact]
+        public void AnArrayWhoseElementTypeNothingDerivesFromIsWrittenWithoutItsType()
+        {
+            StaticTypeInfo.IsSealedOrHasNoDescendents(typeof(string[])).Should().BeTrue();
+        }
+
+        [Fact]
         public void ASubclassLoadedAfterItsBaseClassWasWrittenIsRefusedWhereTheBaseClassIsDeclared()
         {
             RoundTrip(Held(new EarlyBase { BaseValue = 5 }));
@@ -164,6 +198,23 @@ namespace Apex.Serialization.Tests
             Action write = () => RoundTrip(Held(late));
 
             write.Should().Throw<InvalidOperationException>().WithMessage("*Late.Subclass*EarlyBase*");
+        }
+
+        [Fact]
+        public void AnArrayOfASubclassLoadedAfterAnArrayOfItsBaseClassWasWrittenIsRefusedWhereThatArrayIsDeclared()
+        {
+            RoundTrip(Held(new[] { new EarlyBase { BaseValue = 5 } }));
+            var assembly = EmitAndLoad(module =>
+            {
+                var subclass = module.DefineType("Late.Subclass", TypeAttributes.Public, typeof(EarlyBase));
+                subclass.DefineDefaultConstructor(MethodAttributes.Public);
+                subclass.CreateType();
+            });
+            var late = Array.CreateInstance(Create(assembly, "Late.Subclass").GetType(), 0).As<EarlyBase[]>();
+
+            Action write = () => RoundTrip(Held(late));
+
+            write.Should().Throw<InvalidOperationException>().WithMessage("*Late.Subclass[]*EarlyBase[]*");
         }
 
         [Fact]
