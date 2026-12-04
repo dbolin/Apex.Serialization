@@ -96,6 +96,8 @@ You must pass a Settings object to Binary.Create that lets you choose:
 - custom serialization actions
 - what types are allowed to be serialized
 
+Graph serialization tells objects apart with `Equals` and `GetHashCode`.  Instances of a class that overrides neither stay separate.  Instances that compare as equal (two equal records, say) are written once in each `Write`, by design, so that equal objects are reduced to one: they read back as one object, and only the field values of the first one written are kept.  So a class should compare as equal only objects that can stand in for each other.  A string in a field or array element declared `string`, and a boxed value, are never compared with another object, so each is written every time and reads back as its own object.  An object that compares as equal to one interned with `IBinary.Intern` is written as that object's position among the interned ones, and reads back as the object the reading serializer interned at that position.
+
 #### Serialization boundaries
 
 A boundary type marks a place where the object graph stops.  Instances of it are written as a reference and type header with no field payload, so serialization never traverses into them, and every occurrence is resolved on read to an instance you supply.  This lets you serialize a small subgraph that references a large or unserializable object without dragging that object along.

@@ -184,6 +184,19 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
+        public void AnObjectEqualToAnInternedOneIsWrittenAsTheInternedOneAndReadsBackAsIt()
+        {
+            var interned = new EqualObjectsTests.Keyed { Id = 7, Name = "interned" };
+            using var binary = Binary.Create(GraphSettings());
+            binary.Intern(interned);
+
+            var payload = Write(binary, new Node { First = new EqualObjectsTests.Keyed { Id = 7, Name = "another" } });
+
+            payload.Should().Equal(Write(binary, new Node { First = interned }));
+            binary.Read<Node>(new MemoryStream(payload)).First.Should().BeSameAs(interned);
+        }
+
+        [Fact]
         public void InternedObjectsStayInternedThroughStreamsThatOutgrowTheTables()
         {
             var interned = Enumerable.Range(0, 5).Select(i => new WithASpreadHashCode(i)).ToArray();
