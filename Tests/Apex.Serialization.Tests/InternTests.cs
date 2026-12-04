@@ -40,16 +40,6 @@ namespace Apex.Serialization.Tests
             public override int GetHashCode() => Broken ? throw new InvalidOperationException() : 0;
         }
 
-        public sealed class BrittleKeyed
-        {
-            public int Id;
-            public bool Broken;
-
-            public override bool Equals(object? obj) => obj is BrittleKeyed other && other.Id == Id;
-
-            public override int GetHashCode() => Broken ? throw new InvalidOperationException() : Id;
-        }
-
         public sealed class WithASpreadHashCode
         {
             private readonly int _hash;
@@ -264,7 +254,7 @@ namespace Apex.Serialization.Tests
         }
 
         [Fact]
-        public void AStreamThatInternsAnObjectItHasAlreadyWrittenAndTheStreamAfterItReadEachReferenceBackAsItsObject()
+        public void AStreamThatInternsAnObjectItHasAlreadyWrittenAndTheStreamsAfterItReadEachReferenceBackAsItsObject()
         {
             var target = new Marker();
             var shared = new Marker();
@@ -273,12 +263,13 @@ namespace Apex.Serialization.Tests
                 First = target,
                 Next = new Node { First = new Hook(), Next = new Node { First = target, Second = shared, Next = new Node { First = shared } } },
             };
+            var theReadersOwn = new Marker();
             Action onWrite = () => { };
             Action onRead = () => { };
             using var writer = Binary.Create(SettingsRunning(onWrite: () => onWrite(), onRead: () => { }));
             using var reader = Binary.Create(SettingsRunning(onWrite: () => { }, onRead: () => onRead()));
             onWrite = () => writer.Intern(target);
-            onRead = () => reader.Intern(new Marker());
+            onRead = () => reader.Intern(theReadersOwn);
 
             var read = reader.Read<Node>(new MemoryStream(Write(writer, value)));
 
@@ -286,33 +277,35 @@ namespace Apex.Serialization.Tests
             afterTheHook.First.Should().BeSameAs(read.First);
             afterTheHook.Next!.First.Should().BeSameAs(afterTheHook.Second);
 
-            var readAfterIt = reader.Read<Node>(new MemoryStream(Write(writer, SharingAMarker(new Marker()))));
-
-            readAfterIt.Next!.First.Should().BeSameAs(readAfterIt.Second);
+            ShouldReadBackSharingAMarker(reader, Write(writer, SharingAMarker(target)), theReadersOwn);
+            ShouldReadBackSharingAMarker(writer, Write(reader, SharingAMarker(theReadersOwn)), target);
         }
 
         [Fact]
-        public void AnObjectWhoseInternThrewAndThatIsEqualToAnInternedOneIsLeftOutOnceAWriteAndAReadHaveEnded()
+        public void AReaderWhoseInternedObjectsAreEqualWhereTheWritersArentStillReadsEachReferenceBackAsItsObject()
         {
-            var interned = new BrittleKeyed { Id = 7 };
-            var equalToIt = new BrittleKeyed { Id = 7, Broken = true };
+            var written = new[] { new EqualObjectsTests.Keyed { Id = 1 }, new EqualObjectsTests.Keyed { Id = 2 } };
+            var itsOwn = new[] { new EqualObjectsTests.Keyed { Id = 9, Name = "first" }, new EqualObjectsTests.Keyed { Id = 9, Name = "second" } };
             var internedAfter = new Marker();
-            using var binary = Binary.Create(GraphSettings());
-            binary.Intern(interned);
-            binary.Invoking(b => b.Intern(equalToIt)).Should().Throw<InvalidOperationException>();
-            binary.Intern(internedAfter);
-            equalToIt.Broken = false;
-            binary.Read<Node>(new MemoryStream(Write(binary, new Node())));
+            using var writer = Binary.Create(GraphSettings());
+            using var reader = Binary.Create(GraphSettings());
+            writer.Intern(written[0]);
+            writer.Intern(written[1]);
+            writer.Intern(internedAfter);
+            reader.Intern(itsOwn[0]);
+            reader.Intern(itsOwn[1]);
+            reader.Intern(internedAfter);
             var shared = new Marker();
-            var value = new Node { First = equalToIt, Second = shared, Next = new Node { First = shared, Second = internedAfter } };
+            var value = new Node { First = written[1], Second = shared, Next = new Node { First = shared, Second = internedAfter, Next = new Node { First = written[0] } } };
 
             for (var pass = 0; pass < 2; ++pass)
             {
-                var read = binary.Read<Node>(new MemoryStream(Write(binary, value)));
-                read.First.Should().BeSameAs(interned);
+                var read = reader.Read<Node>(new MemoryStream(Write(writer, value)));
+                read.First.Should().BeSameAs(itsOwn[1]);
                 read.Second.Should().BeOfType<Marker>().And.NotBeSameAs(internedAfter);
                 read.Next!.First.Should().BeSameAs(read.Second);
                 read.Next.Second.Should().BeSameAs(internedAfter);
+                read.Next.Next!.First.Should().BeSameAs(itsOwn[0]);
             }
         }
 
@@ -375,6 +368,55 @@ namespace Apex.Serialization.Tests
                 read.First.Should().BeSameAs(interned);
                 read.Second.Should().BeSameAs(brittle);
                 read.Next!.First.Should().BeSameAs(brittle);
+                read.Next.Second.Should().BeOfType<Marker>();
+                read.Next.Next!.First.Should().BeSameAs(read.Next.Second);
+            }
+        }
+
+        public enum Ended
+        {
+            Nothing,
+            AWrite,
+            ARead,
+            AWriteAndARead,
+        }
+
+        [Theory]
+        [InlineData(Ended.Nothing)]
+        [InlineData(Ended.AWrite)]
+        [InlineData(Ended.ARead)]
+        [InlineData(Ended.AWriteAndARead)]
+        public void AnInternMadeAgainAfterItThrewTakesThePositionOfOneThatReturned(Ended sinceItThrew)
+        {
+            var interned = new Marker();
+            var brittle = new Brittle();
+            var internedAfter = new Marker();
+            var value = new Node { First = internedAfter, Second = brittle, Next = SharingAMarker(interned) };
+            var expected = WrittenByAFreshSerializer(GraphSettings(), value, interned, brittle, internedAfter);
+            var earlier = WrittenByAFreshSerializer(GraphSettings(), SharingAMarker(interned), interned);
+            brittle.Broken = true;
+            using var binary = SerializerWhoseInternThrew(interned, brittle);
+            brittle.Broken = false;
+            if (sinceItThrew is Ended.AWrite or Ended.AWriteAndARead)
+            {
+                Write(binary, SharingAMarker(interned));
+            }
+
+            if (sinceItThrew is Ended.ARead or Ended.AWriteAndARead)
+            {
+                binary.Read<Node>(new MemoryStream(earlier));
+            }
+
+            binary.Intern(brittle);
+            binary.Intern(internedAfter);
+
+            for (var pass = 0; pass < 2; ++pass)
+            {
+                Write(binary, value).Should().Equal(expected);
+                var read = binary.Read<Node>(new MemoryStream(expected));
+                read.First.Should().BeSameAs(internedAfter);
+                read.Second.Should().BeSameAs(brittle);
+                read.Next!.First.Should().BeSameAs(interned);
                 read.Next.Second.Should().BeOfType<Marker>();
                 read.Next.Next!.First.Should().BeSameAs(read.Next.Second);
             }

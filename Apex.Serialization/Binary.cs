@@ -43,19 +43,27 @@ namespace Apex.Serialization
         private readonly List<object> _internedObjects = new List<object>();
 
         /// <summary>
-        /// The interned objects alone, found the way a write finds an object, which is how <see cref="Intern"/> tells
-        /// an object equal to an interned one from one that only the stream being written holds.  An object whose
-        /// <see cref="Intern"/> threw is in <see cref="_internedObjects"/> and not in here until a write ends.
+        /// Compared by reference: leaving out an object that is equal to an interned one as well would make the
+        /// positions a reading serializer gives depend on how its own objects compare.
         /// </summary>
-        private readonly DictionarySlim<object, int> _internedLookup = new DictionarySlim<object, int>();
+        private HashSet<object>? _internedInstances;
+
+        /// <summary>
+        /// The object whose <see cref="Intern"/> threw from the lookup (its hash code or equality threw), until
+        /// that call is made again or another object is interned.  It is the last of
+        /// <see cref="_internedObjects"/>, and a table still marked for rebuilding hasn't taken it, so the same
+        /// call made again adds it to each such table there and then.  A table rebuilt since has it at its
+        /// position.
+        /// </summary>
+        private object? _listedWithoutItsEntries;
 
         /// <summary>
         /// <see cref="_savedObjectLookup"/> and <see cref="_loadedObjectRefs"/> keep the interned objects' entries from
         /// one stream to the next, as their first entries.  <see cref="Intern"/> can run in the middle of a write or a
         /// read, where its entry lands after the stream's, so it marks each table for rebuilding from
         /// <see cref="_internedObjects"/> when the table's next stream ends: -1 here, and false in
-        /// <see cref="_loadedRefsStartWithInterned"/>.  It marks them before it adds anything, since adding to the
-        /// lookup can throw once the list has grown.
+        /// <see cref="_loadedRefsStartWithInterned"/>.  It marks them before it adds to the list or to either table,
+        /// since adding to the lookup can throw once the list has grown.
         /// </summary>
         private int _internedLookupEntries = -1;
         private bool _loadedRefsStartWithInterned;
@@ -187,7 +195,13 @@ namespace Apex.Serialization
                 }
                 else
                 {
-                    RebuildTheSavedObjectLookup();
+                    _savedObjectLookup.Clear();
+                    foreach (var o in _internedObjects)
+                    {
+                        AddToTheSavedObjectLookup(o);
+                    }
+
+                    _internedLookupEntries = _savedObjectLookup.Count;
                 }
             }
             _savedTypeLookup.Clear();
@@ -318,26 +332,40 @@ namespace Apex.Serialization
                 throw new InvalidOperationException("Object interning is only supported for Graph serialization");
             }
 
-            bool isInternedAlready;
-            try
+            _internedInstances ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+            if (_internedInstances.Add(o))
             {
-                isInternedAlready = _internedLookup.GetOrAddValueRef(o)++ != 0;
+                _internedLookupEntries = -1;
+                _loadedRefsStartWithInterned = false;
+                _internedObjects.Add(o);
             }
-            catch
-            {
-                // It may be a new object all the same, so it keeps its place among the interned ones, and
-                // RebuildTheSavedObjectLookup compares it once a write ends.
-                ListAsInterned(o);
-                throw;
-            }
-
-            if (isInternedAlready)
+            else if (!ReferenceEquals(o, _listedWithoutItsEntries))
             {
                 return;
             }
 
-            ListAsInterned(o);
+            _listedWithoutItsEntries = o;
+            if (_internedLookupEntries < 0)
+            {
+                AddToTheSavedObjectLookup(o);
+            }
 
+            if (!_loadedRefsStartWithInterned)
+            {
+                _loadedObjectRefs.Add(o);
+            }
+
+            _listedWithoutItsEntries = null;
+        }
+
+        /// <summary>
+        /// An interned object that is equal to one the lookup already holds (an object interned before it, or one
+        /// the stream being written has written) leaves that one's position where it is, so a write goes on
+        /// referring to it.  <see cref="_loadedObjectRefs"/> gives every interned object a position, so the lookup
+        /// takes one here as well, with an entry no object is equal to.
+        /// </summary>
+        private void AddToTheSavedObjectLookup(object o)
+        {
             ref var position = ref _savedObjectLookup.GetOrAddValueRef(o);
             if (position == 0)
             {
@@ -345,63 +373,8 @@ namespace Apex.Serialization
             }
             else
             {
-                // The stream being written has already written the object, or one equal to it, and goes on referring
-                // to that one.  The read table below takes a position all the same, so the lookup has to take one too.
                 _savedObjectLookup.GetOrAddValueRef(new object()) = _savedObjectLookup.Count;
             }
-
-            _loadedObjectRefs.Add(o);
-        }
-
-        private void ListAsInterned(object o)
-        {
-            _internedLookupEntries = -1;
-            _loadedRefsStartWithInterned = false;
-            _internedObjects.Add(o);
-        }
-
-        /// <summary>
-        /// An object whose <see cref="Intern"/> threw couldn't be compared with the interned ones then, so it is
-        /// compared here: one equal to an object interned before it is dropped, as <see cref="Intern"/> would have
-        /// left it out.
-        /// </summary>
-        private void RebuildTheSavedObjectLookup()
-        {
-            _savedObjectLookup.Clear();
-            List<int>? equalToAnEarlierOne = null;
-            for (var i = 0; i < _internedObjects.Count; ++i)
-            {
-                ref var position = ref _savedObjectLookup.GetOrAddValueRef(_internedObjects[i]);
-                if (position == 0)
-                {
-                    position = _savedObjectLookup.Count;
-                }
-                else
-                {
-                    (equalToAnEarlierOne ??= new List<int>()).Add(i);
-                }
-            }
-
-            if (equalToAnEarlierOne != null)
-            {
-                for (var i = equalToAnEarlierOne.Count - 1; i >= 0; --i)
-                {
-                    _internedObjects.RemoveAt(equalToAnEarlierOne[i]);
-                }
-
-                _loadedRefsStartWithInterned = false;
-            }
-
-            if (_internedLookup.Count != _internedObjects.Count)
-            {
-                _internedLookup.Clear();
-                foreach (var o in _internedObjects)
-                {
-                    _internedLookup.GetOrAddValueRef(o) = 1;
-                }
-            }
-
-            _internedLookupEntries = _savedObjectLookup.Count;
         }
 
         public void SetCustomHookContext<T>(T context)

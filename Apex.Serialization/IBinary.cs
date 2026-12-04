@@ -9,14 +9,27 @@ namespace Apex.Serialization
         /// Interns <paramref name="o"/>: a write refers to it by its position among the interned objects in place
         /// of writing it, and a read returns the object interned at that position.  Graph mode only.  A write
         /// finds it with <see cref="object.Equals(object)"/> and <see cref="object.GetHashCode"/>, so an object
-        /// that is equal to an interned one is written as the interned one.  Interning an object that is already
-        /// interned, or equal to an interned one, does nothing: the first one interned keeps the position, and no
-        /// position is taken for the second.  A string in a field or array element
+        /// that is equal to an interned one is written as the interned one.  A string in a field or array element
         /// declared <see cref="string"/> is never looked up, so interning a string doesn't change how it is
         /// written there.  A boxed value, a delegate and a <see cref="Type"/> are never looked up anywhere, so
         /// interning one doesn't change how it is written.  The serializer keeps an interned object's lookup
         /// entry from one stream to the next, so the object's hash code and equality must not change after it is
         /// interned.
+        /// <para>
+        /// Interning the same object again does nothing.  Every other call takes the next position, even when its
+        /// object is equal to one interned before it: writes go on referring to the earlier one, so nothing
+        /// refers to the new position.  So before it reads data, a serializer has to have interned one object
+        /// for each object the writing one had interned when it wrote that data, in the same order, and no others
+        /// (one object can't hold two positions).  A call made from a custom serializer while a write is under
+        /// way has to be matched at the same point of the read, and a read can't make one the write didn't make.
+        /// </para>
+        /// <para>
+        /// A call that throws because the object's hash code or equality threw interns the object all the same.
+        /// Made again before another object is interned, it gives the object its position at once.  Otherwise
+        /// the object takes its position once a read has ended and a write has ended without throwing; what the
+        /// serializer writes and reads before that doesn't line up with a serializer that holds the object at its
+        /// position.  A write throws while the object still throws.
+        /// </para>
         /// </summary>
         void Intern(object o);
 
