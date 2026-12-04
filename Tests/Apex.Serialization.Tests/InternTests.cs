@@ -40,6 +40,16 @@ namespace Apex.Serialization.Tests
             public override int GetHashCode() => Broken ? throw new InvalidOperationException() : 0;
         }
 
+        public sealed class BrittleKeyed
+        {
+            public int Id;
+            public bool Broken;
+
+            public override bool Equals(object? obj) => obj is BrittleKeyed other && other.Id == Id;
+
+            public override int GetHashCode() => Broken ? throw new InvalidOperationException() : Id;
+        }
+
         public sealed class WithASpreadHashCode
         {
             private readonly int _hash;
@@ -194,6 +204,116 @@ namespace Apex.Serialization.Tests
 
             payload.Should().Equal(Write(binary, new Node { First = interned }));
             binary.Read<Node>(new MemoryStream(payload)).First.Should().BeSameAs(interned);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void AfterAnObjectIsInternedAgainEachReferenceStillReadsBackAsItsObject(bool asAnEqualObject)
+        {
+            var interned = new EqualObjectsTests.Keyed { Id = 7, Name = "interned" };
+            var internedBetween = new Marker();
+            var again = asAnEqualObject ? new EqualObjectsTests.Keyed { Id = 7, Name = "another" } : interned;
+            var internedAfter = new Marker();
+            using var binary = Binary.Create(GraphSettings());
+            binary.Intern(interned);
+            binary.Intern(internedBetween);
+            binary.Intern(again);
+            binary.Intern(internedAfter);
+            var shared = new Marker();
+            var value = new Node
+            {
+                First = again,
+                Second = shared,
+                Next = new Node { First = shared, Second = internedBetween, Next = new Node { First = internedAfter } },
+            };
+
+            // The first pass runs on the tables as Intern left them, the second on the ones rebuilt after a stream.
+            for (var pass = 0; pass < 2; ++pass)
+            {
+                var read = binary.Read<Node>(new MemoryStream(Write(binary, value)));
+                read.First.Should().BeSameAs(interned);
+                read.Second.Should().BeOfType<Marker>().And.NotBeSameAs(internedBetween).And.NotBeSameAs(internedAfter);
+                read.Next!.First.Should().BeSameAs(read.Second);
+                read.Next.Second.Should().BeSameAs(internedBetween);
+                read.Next.Next!.First.Should().BeSameAs(internedAfter);
+            }
+        }
+
+        [Fact]
+        public void ASerializerThatInternedAnObjectOnceReadsWhatOneThatInternedItTwiceWrote()
+        {
+            var interned = new Marker();
+            var internedAfter = new Marker();
+            using var writer = Binary.Create(GraphSettings());
+            using var reader = Binary.Create(GraphSettings());
+            writer.Intern(interned);
+            writer.Intern(interned);
+            writer.Intern(internedAfter);
+            reader.Intern(interned);
+            reader.Intern(internedAfter);
+            var shared = new Marker();
+            var value = new Node { First = internedAfter, Second = shared, Next = new Node { First = shared, Second = interned } };
+
+            var read = reader.Read<Node>(new MemoryStream(Write(writer, value)));
+
+            read.First.Should().BeSameAs(internedAfter);
+            read.Second.Should().BeOfType<Marker>();
+            read.Next!.First.Should().BeSameAs(read.Second);
+            read.Next.Second.Should().BeSameAs(interned);
+        }
+
+        [Fact]
+        public void AStreamThatInternsAnObjectItHasAlreadyWrittenAndTheStreamAfterItReadEachReferenceBackAsItsObject()
+        {
+            var target = new Marker();
+            var shared = new Marker();
+            var value = new Node
+            {
+                First = target,
+                Next = new Node { First = new Hook(), Next = new Node { First = target, Second = shared, Next = new Node { First = shared } } },
+            };
+            Action onWrite = () => { };
+            Action onRead = () => { };
+            using var writer = Binary.Create(SettingsRunning(onWrite: () => onWrite(), onRead: () => { }));
+            using var reader = Binary.Create(SettingsRunning(onWrite: () => { }, onRead: () => onRead()));
+            onWrite = () => writer.Intern(target);
+            onRead = () => reader.Intern(new Marker());
+
+            var read = reader.Read<Node>(new MemoryStream(Write(writer, value)));
+
+            var afterTheHook = read.Next!.Next!;
+            afterTheHook.First.Should().BeSameAs(read.First);
+            afterTheHook.Next!.First.Should().BeSameAs(afterTheHook.Second);
+
+            var readAfterIt = reader.Read<Node>(new MemoryStream(Write(writer, SharingAMarker(new Marker()))));
+
+            readAfterIt.Next!.First.Should().BeSameAs(readAfterIt.Second);
+        }
+
+        [Fact]
+        public void AnObjectWhoseInternThrewAndThatIsEqualToAnInternedOneIsLeftOutOnceAWriteAndAReadHaveEnded()
+        {
+            var interned = new BrittleKeyed { Id = 7 };
+            var equalToIt = new BrittleKeyed { Id = 7, Broken = true };
+            var internedAfter = new Marker();
+            using var binary = Binary.Create(GraphSettings());
+            binary.Intern(interned);
+            binary.Invoking(b => b.Intern(equalToIt)).Should().Throw<InvalidOperationException>();
+            binary.Intern(internedAfter);
+            equalToIt.Broken = false;
+            binary.Read<Node>(new MemoryStream(Write(binary, new Node())));
+            var shared = new Marker();
+            var value = new Node { First = equalToIt, Second = shared, Next = new Node { First = shared, Second = internedAfter } };
+
+            for (var pass = 0; pass < 2; ++pass)
+            {
+                var read = binary.Read<Node>(new MemoryStream(Write(binary, value)));
+                read.First.Should().BeSameAs(interned);
+                read.Second.Should().BeOfType<Marker>().And.NotBeSameAs(internedAfter);
+                read.Next!.First.Should().BeSameAs(read.Second);
+                read.Next.Second.Should().BeSameAs(internedAfter);
+            }
         }
 
         [Fact]

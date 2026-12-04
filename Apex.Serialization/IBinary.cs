@@ -9,7 +9,9 @@ namespace Apex.Serialization
         /// Interns <paramref name="o"/>: a write refers to it by its position among the interned objects in place
         /// of writing it, and a read returns the object interned at that position.  Graph mode only.  A write
         /// finds it with <see cref="object.Equals(object)"/> and <see cref="object.GetHashCode"/>, so an object
-        /// that is equal to an interned one is written as the interned one.  A string in a field or array element
+        /// that is equal to an interned one is written as the interned one.  Interning an object that is already
+        /// interned, or equal to an interned one, does nothing: the first one interned keeps the position, and no
+        /// position is taken for the second.  A string in a field or array element
         /// declared <see cref="string"/> is never looked up, so interning a string doesn't change how it is
         /// written there.  A boxed value, a delegate and a <see cref="Type"/> are never looked up anywhere, so
         /// interning one doesn't change how it is written.  The serializer keeps an interned object's lookup
